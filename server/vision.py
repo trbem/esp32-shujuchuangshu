@@ -134,6 +134,13 @@ class OpenAIVisionProvider:
         if resp.status_code != 200:
             raise VisionError(f"视觉服务返回 {resp.status_code}: {resp.text[:200]}")
         content = resp.json()["choices"][0]["message"].get("content") or ""
+        # Local models often wrap JSON in ```json fences; strip them first.
+        fenced = content.strip()
+        if fenced.startswith("```"):
+            fenced = fenced.split("\n", 1)[-1]
+            if fenced.rstrip().endswith("```"):
+                fenced = fenced.rstrip()[:-3]
+            content = fenced
         start, end = content.find("{"), content.rfind("}")
         if start < 0 or end <= start:
             raise VisionError(f"视觉模型输出不是结构化 JSON：{content[:120]}")

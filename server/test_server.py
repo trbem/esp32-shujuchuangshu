@@ -561,4 +561,41 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(d["conflicts"])
 
 
+    # ---------------- Week 13 device-inference reports ------------------------
+    def test_device_inference_report_linked_to_photo_task(self):
+        headers = {"X-Api-Key": "test-key"}
+        done = self._upload_photo()
+        rid = next(t["request_id"] for t in self.client.get("/api/v1/capture-tasks").json()["tasks"]
+                   if t.get("photo_id") == done["photo_id"])
+        report = {"device_id": "s3eye-001", "label": "cat", "score": 0.87,
+                  "infer_us": 123456, "model_version": "catdog_mobilenet_v2.espdl",
+                  "run_location": "device"}
+        self.assertEqual(self.client.post(f"/api/v1/capture-tasks/{rid}/device-inference",
+                                          json=report).status_code, 401)
+        created = self.client.post(f"/api/v1/capture-tasks/{rid}/device-inference",
+                                   json=report, headers=headers)
+        self.assertEqual(created.status_code, 201)
+        # idempotent retry keeps one row
+        self.client.post(f"/api/v1/capture-tasks/{rid}/device-inference", json=report, headers=headers)
+        rows = self.client.get("/api/v1/device-inferences").json()["inferences"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["run_location"], "device")
+        self.assertEqual(rows[0]["infer_us"], 123456)
+        # run_location cannot be spoofed as anything else
+        bad = dict(report, run_location="laptop")
+        self.assertEqual(self.client.post(f"/api/v1/capture-tasks/{rid}/device-inference",
+                                          json=bad, headers=headers).status_code, 422)
+        # snapshot tasks reject device-inference reports
+        snap = self.client.post("/api/v1/capture-tasks", json={"device_id": "s3eye-001"}).json()
+        self.assertEqual(self.client.post(f"/api/v1/capture-tasks/{snap['request_id']}/device-inference",
+                                          json=report, headers=headers).status_code, 409)
+
+    def test_run_locations_lists_capabilities(self):
+        locs = self.client.get("/api/v1/run-locations").json()["capabilities"]
+        names = [c["capability"] for c in locs]
+        self.assertTrue(any("目标端" in n for n in names))
+        device_caps = [c for c in locs if c["run_location"].startswith("device")]
+        self.assertTrue(all(not c["network_required"] for c in device_caps))
+
+
 if __name__ == '__main__': unittest.main()

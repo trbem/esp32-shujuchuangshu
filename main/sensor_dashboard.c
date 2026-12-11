@@ -57,6 +57,7 @@
 #include "driver/spi_master.h"
 #include "driver/ledc.h"
 #include "esp_adc/adc_oneshot.h"
+#include "local_infer.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_vendor.h"
 #include "esp_lcd_panel_ops.h"
@@ -1944,6 +1945,35 @@ static bool task_post_photo(const char *request_id, int64_t captured_at_ms)
     return err == ESP_OK && status >= 200 && status < 300;
 }
 
+/* Week 13: after the photo itself is safely uploaded, classify the SAME frame
+ * on the device and report the result separately.  A failure here never
+ * affects the photo task outcome; the server keeps run_location honest. */
+static void task_post_device_inference(const char *request_id)
+{
+#ifdef CONFIG_SENSOR_DASH_LOCAL_INFER
+    local_infer_state_t st;
+    local_infer_get_state(&st);
+    if (!st.ready) return;
+    local_infer_result_t result;
+    if (!local_infer_bmp(s_photo_bmp, SHOT_BMP_SIZE, &result)) {
+        ESP_LOGW(TAG, "device inference failed for %.8s", request_id);
+        return;
+    }
+    char url[192], body[320];
+    task_url(url, sizeof(url), "/api/v1/capture-tasks/");
+    size_t used = strlen(url);
+    snprintf(url + used, sizeof(url) - used, "%s/device-inference", request_id);
+    snprintf(body, sizeof(body),
+             "{\"device_id\":\"%s\",\"label\":\"%s\",\"score\":%.4f,"
+             "\"infer_us\":%" PRId64 ",\"model_version\":\"%s\",\"run_location\":\"device\"}",
+             CONFIG_SENSOR_DASH_DEVICE_ID, result.label, result.score,
+             result.infer_us, st.model_version);
+    if (!task_http_request(url, HTTP_METHOD_POST, body, NULL, 0)) {
+        ESP_LOGW(TAG, "device-inference report failed for %.8s", request_id);
+    }
+#endif
+}
+
 static void panel_photo_state_set(const char *request_id, const char *status, const char *error)
 {
     if (s_panel_action_lock == NULL) return;
@@ -2030,6 +2060,7 @@ static void capture_task_poll_task(void *arg)
         if (s_photo_upload_pending) {
             if (task_post_photo(s_photo_task_id, s_photo_captured_at_ms)) {
                 ESP_LOGI(TAG, "capture-photo uploaded for %.8s", s_photo_task_id);
+                task_post_device_inference(s_photo_task_id);
                 panel_photo_state_set_if_matches(s_photo_task_id, "completed", NULL);
                 s_photo_upload_pending = false;
                 s_photo_task_id[0] = '\0';
@@ -2110,6 +2141,7 @@ static void capture_task_poll_task(void *arg)
             s_photo_upload_pending = true;
             if (task_post_photo(s_photo_task_id, s_photo_captured_at_ms)) {
                 ESP_LOGI(TAG, "capture-photo uploaded for %.8s", s_photo_task_id);
+                task_post_device_inference(s_photo_task_id);
                 panel_photo_state_set_if_matches(s_photo_task_id, "completed", NULL);
                 s_photo_upload_pending = false;
                 s_photo_task_id[0] = '\0';
@@ -2449,6 +2481,17 @@ void app_main(void)
     }
     ESP_LOGI(TAG, "free PSRAM: %u bytes", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
+    /* --- Week 13: target-side inference (SD card + esp-dl model) --- */
+    {
+        local_infer_state_t infer_state;
+        if (local_infer_init(&infer_state)) {
+            ESP_LOGI(TAG, "local inference ready (%s)", infer_state.model_version);
+        } else {
+            ESP_LOGW(TAG, "local inference unavailable: %s (network features unaffected)",
+                     infer_state.status);
+        }
+    }
+
     ESP_LOGI(TAG, "embedded dashboard.html is %u bytes", (unsigned)DASHBOARD_HTML_LEN);
 
     /* --- Wi-Fi + web server --- */
@@ -2581,6 +2624,8 @@ void app_main(void)
 
         xSemaphoreTake(s_json_lock, portMAX_DELAY);
         int shot_idx = s_cam_ctx.ready;
+        local_infer_state_t infer_st;
+        local_infer_get_state(&infer_st);
         snprintf(s_json, sizeof(s_json),
                  "{\"temp_c\":%.1f,\"heap_int\":%u,\"heap_psram\":%u,\"fps\":%.1f,"
                  "\"jpeg\":%lu,\"accel_ok\":%s,\"accel_x_g\":%.3f,\"accel_y_g\":%.3f,\"accel_z_g\":%.3f,"
@@ -2596,7 +2641,8 @@ void app_main(void)
                  "\"interaction_server_received_at_ms\":%lld,\"interaction_response_at_ms\":%lld,"
                  "\"interaction_error\":\"%s\","
                  "\"panel_photo_request_id\":\"%s\",\"panel_photo_status\":\"%s\","
-                 "\"panel_photo_error\":\"%s\"}",
+                 "\"panel_photo_error\":\"%s\","
+                 "\"local_infer_ready\":%s,\"local_infer_status\":\"%s\"}",
                  temp_c,
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),   /* internal SRAM only */
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
@@ -2620,7 +2666,8 @@ void app_main(void)
                  (long long)interaction_occurred_at_ms,
                  (long long)interaction_server_received_at_ms,
                  (long long)interaction_response_at_ms, interaction_error,
-                 panel_photo_request_id, panel_photo_status, panel_photo_error);
+                 panel_photo_request_id, panel_photo_status, panel_photo_error,
+                infer_st.ready ? "true" : "false", infer_st.status);
         xSemaphoreGive(s_json_lock);
 
         telemetry_snapshot_t sample = {

@@ -58,6 +58,9 @@ body{margin:0;background:#101723;color:#eaf0fb;font:15px system-ui,sans-serif}ma
     <div class="toolbar"><label><input type="checkbox" id="promptsEnabled" checked> 允许主动询问</label><button id="prefsReset">恢复默认偏好</button><span class="hint" id="prefStatus"></span></div>
     <div id="promptBar"></div>
     <table><thead><tr><th>照片 / 请求</th><th>判断</th><th>分数(原始)</th><th>说明</th><th>人工纠正</th><th>提供者</th></tr></thead><tbody id="vision"></tbody></table>
+    <h3 style="margin:12px 0 6px;font-size:14px">目标端推理记录（run_location=device）</h3>
+    <table><thead><tr><th>请求</th><th>标签</th><th>分数(原始)</th><th>板上耗时</th><th>模型版本</th><th>接收时间</th></tr></thead><tbody id="deviceInfer"></tbody></table>
+    <div class="hint" id="runLocations" style="margin-top:8px"></div>
   </section>
   <section>
     <h2>照片画廊</h2>
@@ -258,6 +261,15 @@ $('prefsReset').onclick=async()=>{
   await fetch('/api/v1/preferences/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_id:device})});
   prefs();
 };
-devices().then(()=>Promise.all([live(),load(),tasks(),state(),photos(),events(),deviceState(),vision(),prompts(),prefs()]));
-setInterval(live,1000);setInterval(()=>{tasks();photos();events();deviceState();vision();prompts()},2000);
+async function deviceInfer(){
+  const device=$('device').value,q=device?'?device_id='+encodeURIComponent(device):'';
+  try{
+    const d=await fetch('/api/v1/device-inferences'+q).then(r=>r.json());
+    $('deviceInfer').innerHTML=d.inferences.map(v=>`<tr><td>${esc(v.request_id.slice(0,8))}…</td><td>${esc(v.label)}</td><td>${v.score.toFixed(2)}</td><td>${(v.infer_us/1000).toFixed(1)} ms</td><td>${esc(v.model_version)}</td><td>${fmt(v.received_at_ms)}</td></tr>`).join('')||'<tr><td colspan="6">尚无端侧推理记录（需板上 SD 卡模型 + 远程拍照）</td></tr>';
+    const locs=await fetch('/api/v1/run-locations').then(r=>r.json());
+    $('runLocations').innerHTML='<b>运行位置清单：</b>'+locs.capabilities.map(c=>esc(c.capability)+' → '+esc(c.run_location)+(c.network_required?'（需联网）':'（本地可用）')).join('；');
+  }catch(e){}
+}
+devices().then(()=>Promise.all([live(),load(),tasks(),state(),photos(),events(),deviceState(),vision(),prompts(),prefs(),deviceInfer()]));
+setInterval(live,1000);setInterval(()=>{tasks();photos();events();deviceState();vision();prompts();deviceInfer()},2000);
 </script>

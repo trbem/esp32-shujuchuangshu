@@ -143,6 +143,16 @@ class PreferenceSetRequest(BaseModel):
     value: str = Field(min_length=1, max_length=32)
 
 
+class DeviceInferenceReport(BaseModel):
+    """Week 13: result of an inference that ran ON the target device."""
+    device_id: str = Field(min_length=1, max_length=64)
+    label: str = Field(min_length=1, max_length=16)
+    score: float = Field(ge=0.0, le=1.0)
+    infer_us: int = Field(ge=0)
+    model_version: str = Field(min_length=1, max_length=64)
+    run_location: Literal["device"] = "device"
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS telemetry (
   id INTEGER PRIMARY KEY,
@@ -206,6 +216,18 @@ CREATE TABLE IF NOT EXISTS device_events (
   UNIQUE(device_id, event_id)
 );
 CREATE INDEX IF NOT EXISTS device_events_device_time_idx ON device_events(device_id, received_at_ms DESC);
+CREATE TABLE IF NOT EXISTS device_inferences (
+  id INTEGER PRIMARY KEY,
+  request_id TEXT NOT NULL UNIQUE,
+  device_id TEXT NOT NULL,
+  label TEXT NOT NULL,
+  score REAL NOT NULL,
+  score_type TEXT NOT NULL DEFAULT 'model_raw',
+  infer_us INTEGER NOT NULL,
+  model_version TEXT NOT NULL,
+  run_location TEXT NOT NULL DEFAULT 'device',
+  received_at_ms INTEGER NOT NULL
+);
 """
 
 # Columns added after the first release.  CREATE TABLE IF NOT EXISTS leaves an
@@ -795,7 +817,7 @@ def create_app(database: Path | None = None, api_key: str | None = None,
                 path.rsplit("/", 1)[-1] in {"cancel", "delivery-ack"}:
             return True
         return (method == "POST" and path.startswith("/api/v1/capture-tasks/") and
-                path.rsplit("/", 1)[-1] in {"ack", "result", "photo", "fail"})
+                path.rsplit("/", 1)[-1] in {"ack", "result", "photo", "fail", "device-inference"})
 
     @app.middleware("http")
     async def isolate_remote_hosts(request: Request, call_next):
@@ -1048,6 +1070,72 @@ def create_app(database: Path | None = None, api_key: str | None = None,
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=f"task is {exc}") from exc
+
+    # ---------------- Week 13: target-side inference reports ------------------
+    @app.post("/api/v1/capture-tasks/{request_id}/device-inference", status_code=201)
+    def report_device_inference(request_id: str, report: DeviceInferenceReport,
+                                _: None = Depends(require_api_key)):
+        """Store an on-device result linked to the photo task it classified.
+
+        run_location is fixed to "device" by the schema: a PC-side result can
+        never be recorded through this endpoint.
+        """
+        now = int(time.time() * 1000)
+        with store.connect() as conn:
+            task = conn.execute("SELECT * FROM capture_tasks WHERE request_id=? AND device_id=?",
+                                (request_id, report.device_id)).fetchone()
+            if not task:
+                raise HTTPException(status_code=404, detail="任务不存在或不属于该设备")
+            if task["task_type"] != "capture_photo":
+                raise HTTPException(status_code=409, detail="只有拍照任务支持端侧推理上报")
+            conn.execute(
+                "INSERT INTO device_inferences(request_id,device_id,label,score,infer_us,"
+                "model_version,run_location,received_at_ms) VALUES(?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(request_id) DO NOTHING",
+                (request_id, report.device_id, report.label, report.score, report.infer_us,
+                 report.model_version, report.run_location, now))
+            saved = conn.execute("SELECT * FROM device_inferences WHERE request_id=?",
+                                 (request_id,)).fetchone()
+            return dict(saved)
+
+    @app.get("/api/v1/device-inferences")
+    def get_device_inferences(device_id: str | None = None):
+        with store.connect() as conn:
+            if device_id:
+                rows = conn.execute("SELECT * FROM device_inferences WHERE device_id=? "
+                                    "ORDER BY received_at_ms DESC LIMIT 100", (device_id,)).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM device_inferences "
+                                    "ORDER BY received_at_ms DESC LIMIT 100").fetchall()
+            return {"inferences": [dict(r) for r in rows]}
+
+    @app.get("/api/v1/run-locations")
+    def get_run_locations():
+        """Week 13 deliverable: which capability runs where, from real records."""
+        import os
+        provider = (os.environ.get("ASSISTANT_PROVIDER") or "mock").lower()
+        with store.connect() as conn:
+            n_device = conn.execute("SELECT COUNT(*) FROM device_inferences").fetchone()[0]
+            n_vision = conn.execute("SELECT COUNT(*) FROM vision_results WHERE status='ok'").fetchone()[0]
+        return {
+            "capabilities": [
+                {"capability": "传感采集/按键/LED反馈", "run_location": "device (ESP32-S3)",
+                 "network_required": False},
+                {"capability": "目标端图像分类 (esp-dl cat/dog)", "run_location": "device (ESP32-S3)",
+                 "network_required": False, "verified_reports": n_device,
+                 "note": "需 SD 卡模型；无卡时明确不可用"},
+                {"capability": "遥测存储/任务分发/历史查询", "run_location": "server (FastAPI+SQLite)",
+                 "network_required": True},
+                {"capability": "自然语言助手", "run_location": f"server → {provider} LLM 服务",
+                 "network_required": provider == "openai",
+                 "note": "mock 适配器仅用于解析测试"},
+                {"capability": "视觉画面可用性分析", "run_location": f"server → {provider} 视觉服务",
+                 "network_required": provider == "openai", "verified_results": n_vision},
+                {"capability": "语音识别/播报 (Web Speech API)", "run_location": "近端浏览器",
+                 "network_required": False,
+                 "note": "浏览器本地能力；板载麦克风+云端ASR为拓展待补验"},
+            ],
+        }
 
     @app.get("/api/v1/control/periodic-ingestion")
     def get_periodic_ingestion_state():

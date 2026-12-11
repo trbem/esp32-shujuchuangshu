@@ -79,4 +79,14 @@ menu "Sensor Dashboard Configuration"
             How often the board asks the collector for a capture_full_snapshot task.
             This continues even when the server pauses periodic telemetry storage.
 
+    config SENSOR_DASH_LOCAL_INFER
+        bool "Enable target-side (on-device) esp-dl inference"
+        default y
+        help
+            Week 13: load the course-verified cat/dog .espdl model from the SD
+            card (/sdcard/models/s3/catdog_mobilenet_v2.espdl) and classify the
+            same frame a capture_photo task uploads.  Requires a FAT32 SD card
+            with the model file; without it the feature reports unavailable
+            and the rest of the firmware is unaffected.
+
 endmenu

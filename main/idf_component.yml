@@ -4,3 +4,5 @@ dependencies:
   espressif/mdns: '*'
   espressif/qma6100p:
     version: "^2.0.1"
+  espressif/esp-dl:
+    version: "^3.3.0"

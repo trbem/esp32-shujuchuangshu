@@ -20,3 +20,7 @@ CONFIG_LWIP_TCP_WND_DEFAULT=32768
 # more than the stock 10 sockets; running out shows up as
 # "httpd_accept_conn: error in accept (23)" and failed telemetry uploads.
 CONFIG_LWIP_MAX_SOCKETS=16
+
+# Week 13: the SD card holds a long model filename (catdog_mobilenet_v2.espdl);
+# without LFN the FAT driver cannot open it.
+CONFIG_FATFS_LFN_HEAP=y

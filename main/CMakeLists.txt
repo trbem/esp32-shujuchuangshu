@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "sensor_dashboard.c"
+    SRCS "sensor_dashboard.c" "local_infer.cpp"
     INCLUDE_DIRS "."
     EMBED_TXTFILES "dashboard.html"
     REQUIRES
@@ -22,4 +22,7 @@ idf_component_register(
         esp_partition
         mdns
         nvs_flash
+        fatfs
+        sdmmc
+        esp-dl
 )

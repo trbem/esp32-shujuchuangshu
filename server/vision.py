@@ -211,7 +211,8 @@ class OpenAIVisionProvider:
             content = fenced
         start, end = content.find("{"), content.rfind("}")
         if start < 0 or end <= start:
-            raise VisionError(f"视觉模型输出不是结构化 JSON：{content[:120]}")        try:
+            raise VisionError(f"视觉模型输出不是结构化 JSON：{content[:120]}")
+        try:
             data = json.loads(content[start:end + 1])
         except json.JSONDecodeError as exc:
             raise VisionError(f"视觉结果解析失败：{exc}") from exc

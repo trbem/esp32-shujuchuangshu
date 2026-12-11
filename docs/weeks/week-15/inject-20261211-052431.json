@@ -1,0 +1,79 @@
+{
+  "base_url": "http://127.0.0.1:8080",
+  "device_id": "s3eye-001",
+  "synthetic_boot_id": "8ac977d793d54914",
+  "cases": [
+    {
+      "case": "T11a 重复批次去重",
+      "expected": "第二次 inserted=0，不产生重复记录",
+      "http_status": 200,
+      "actual": {
+        "accepted": 1,
+        "inserted": 0
+      },
+      "pass": true,
+      "note": "",
+      "at_ms": 1796955868894
+    },
+    {
+      "case": "T11b 乱序补传按原观测时间排序",
+      "expected": "迟到旧观测入库且查询按 captured_at 升序",
+      "http_status": 200,
+      "actual": {
+        "inserted": 1,
+        "order": [
+          1796955868826,
+          1796955873826,
+          1796955878826
+        ]
+      },
+      "pass": true,
+      "note": "",
+      "at_ms": 1796955868977
+    },
+    {
+      "case": "T11c 完成后迟到失败不改写结果",
+      "expected": "result 完成；随后 fail 返回 409",
+      "http_status": 409,
+      "actual": {
+        "detail": "task is completed"
+      },
+      "pass": true,
+      "note": "",
+      "at_ms": 1796955869054
+    },
+    {
+      "case": "T11d 任务与设备绑定",
+      "expected": "非目标设备回传结果返回 404",
+      "http_status": 404,
+      "actual": {
+        "detail": "'任务不存在或不属于该设备'"
+      },
+      "pass": true,
+      "note": "",
+      "at_ms": 1796955869116
+    },
+    {
+      "case": "T10a 无密钥上传拒绝",
+      "expected": "401",
+      "http_status": 401,
+      "actual": {
+        "detail": "invalid API key"
+      },
+      "pass": true,
+      "note": "",
+      "at_ms": 1796955869119
+    },
+    {
+      "case": "T15a 服务不可用可被探测",
+      "expected": "连接失败被明确报告而非静默",
+      "http_status": null,
+      "actual": {
+        "error": "<urlopen error timed out>"
+      },
+      "pass": true,
+      "note": "",
+      "at_ms": 1796955871126
+    }
+  ]
+}

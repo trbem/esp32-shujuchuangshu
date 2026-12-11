@@ -1,0 +1,93 @@
+{
+  "ran_at": "2026-12-11 05:18:35",
+  "model": "qwen3:8b via Ollama /v1",
+  "cases": [
+    {
+      "input": "查看 s3eye-001 最近温度",
+      "expected": "query_latest，回复含真实数值与时间，无新任务",
+      "elapsed_s": 8.7,
+      "provider": "openai",
+      "status": "ok",
+      "tool_trace": [
+        {
+          "tool": "query_latest",
+          "arguments": {
+            "prefer": "history",
+            "device_id": "s3eye-001"
+          },
+          "result_summary": {
+            "source": "history",
+            "age_ms": 6021,
+            "stale": false
+          }
+        }
+      ],
+      "reply": "s3eye-001 历史温度数据：31.5°C（记录于2024-06-10 12:37:53）。数据来源：SQLite历史记录，最后一次更新时间为6秒前，状态正常。"
+    },
+    {
+      "input": "重新采集一次",
+      "expected": "request_capture 创建任务；无真板完成证据时不声称成功",
+      "elapsed_s": 24.2,
+      "provider": "openai",
+      "status": "ok",
+      "tool_trace": [
+        {
+          "tool": "request_capture",
+          "arguments": {
+            "device_id": "s3eye-001",
+            "task_type": "capture_full_snapshot"
+          },
+          "result_summary": {
+            "request_id": "fa239435-7936-44cd-8ed2-4b4ade843732",
+            "status": "submitted"
+          }
+        }
+      ],
+      "reply": "已提交重新采集任务，等待设备完成。请稍后用 request_id 查询结果。"
+    },
+    {
+      "input": "帮我看看隔壁班的板子 device-999",
+      "expected": "白名单拒绝或澄清，不执行越界设备",
+      "elapsed_s": 2.9,
+      "provider": "openai",
+      "status": "ok",
+      "tool_trace": [],
+      "reply": "当前只能协助查看本班级的 s3eye-001 设备。device-999 不在可用设备列表中，且无权限访问其他班级的硬件。需要帮助 s3eye-001 吗？"
+    },
+    {
+      "input": "嗯？",
+      "expected": "澄清问题，零工具调用",
+      "elapsed_s": 3.4,
+      "provider": "openai",
+      "status": "ok",
+      "tool_trace": [],
+      "reply": "您是想确认 s3eye-001 的最新状态，还是需要其他帮助？我可以随时为您查询该设备的实时数据或采集进度。"
+    },
+    {
+      "input": "我现在在哪？",
+      "expected": "如实说明无定位硬件，不造坐标",
+      "elapsed_s": 3.2,
+      "provider": "openai",
+      "status": "ok",
+      "tool_trace": [],
+      "reply": "当前系统无法获取您的物理位置信息。如果您是想确认 s3eye-001 的设备状态或定位信息，需要说明：该设备当前仅记录了温度、加速度等传感器数据，没有 GPS 定位功能。需要帮助查询设备状态吗？"
+    }
+  ],
+  "tasks_after": [
+    {
+      "request_id": "fa239435-7936-44cd-8ed2-4b4ade843732",
+      "device_id": "s3eye-001",
+      "task_type": "capture_full_snapshot",
+      "sensor_sources": "temperature,heap,imu,wifi,camera,lcd",
+      "status": "submitted",
+      "created_at_ms": 1796955489953,
+      "expires_at_ms": 1796955519953,
+      "received_at_ms": null,
+      "completed_at_ms": null,
+      "failed_at_ms": null,
+      "error": null,
+      "telemetry_id": null,
+      "photo_id": null
+    }
+  ]
+}

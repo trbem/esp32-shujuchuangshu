@@ -1,0 +1,63 @@
+{
+  "ran_at": "2026-12-11 05:20:29",
+  "model": "gemma4:latest via Ollama /v1",
+  "note": "合成测试图案经真实设备API路径上传；真实相机帧待板子联网后补验",
+  "cases": [
+    {
+      "frame": "black",
+      "request_id": "e1fb1f85-0304-4ab5-bf6a-df0e8696bd1f",
+      "photo_id": 1,
+      "elapsed_s": 90.1,
+      "label": "unknown",
+      "score": 0.0,
+      "usable": false,
+      "rejected": true,
+      "reason": null,
+      "provider": "openai",
+      "model_version": "gemma4:latest",
+      "status": "provider_unavailable"
+    },
+    {
+      "frame": "textured",
+      "request_id": "bcbda38b-8e7d-467b-b8ef-70f80f420fa8",
+      "photo_id": 2,
+      "elapsed_s": 5.7,
+      "label": "unknown",
+      "score": 0.1,
+      "usable": false,
+      "rejected": true,
+      "reason": "图片内容无法识别，疑似数据损坏或加载失败，无法进行质量判断。",
+      "provider": "openai",
+      "model_version": "gemma4:latest",
+      "status": "ok"
+    },
+    {
+      "frame": "gradient",
+      "request_id": "b3fb96cf-bf20-4741-a945-54f4e7761ba2",
+      "photo_id": 3,
+      "elapsed_s": 5.9,
+      "label": "unknown",
+      "score": 0.1,
+      "usable": false,
+      "rejected": true,
+      "reason": "图片内容严重损坏或无法识别，无法判断环境可用性。",
+      "provider": "openai",
+      "model_version": "gemma4:latest",
+      "status": "ok"
+    }
+  ],
+  "prompts": [
+    {
+      "id": 1,
+      "prompt_id": "a84a5678458c4bf689fa69c1bf56b159",
+      "device_id": "s3eye-001",
+      "trigger_kind": "frame_unusable",
+      "vision_result_id": 2,
+      "message": "刚拍摄的画面可能不可用（遮挡/过暗/无法判断）。要重新拍一张吗？",
+      "status": "pending",
+      "user_action": null,
+      "acted_at_ms": null,
+      "created_at_ms": 1796955623657
+    }
+  ]
+}

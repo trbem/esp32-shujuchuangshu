@@ -1,0 +1,38 @@
+{
+  "ran_at": "2026-12-11 06:11:53",
+  "model": "gemma4:latest via Ollama",
+  "note": "首跑黑帧因模型冷启动超过90s超时被记为 provider_unavailable（诚实降级证据）；本文件为热模型复析",
+  "cases": [
+    {
+      "frame": "black(reanalyse)",
+      "photo_id": 1,
+      "label": "unknown",
+      "score": 0.0,
+      "usable": false,
+      "rejected": true,
+      "reason": null,
+      "status": "provider_unavailable",
+      "error": "视觉模型输出不是结构化 JSON：这张图片本身是一个**深色、有纹理的抽象背景图**。\n\n它是否“可用”，完全取决于您打算用它来做什么。我无法给出一个绝对的答案，但我可以从几个角度帮您分析它的适用性，您告诉我您的用途，我可以给出更精确的建议。\n\n---\n\n### ✅ 适用场"
+    },
+    {
+      "frame": "textured(reanalyse)",
+      "photo_id": 2,
+      "label": "dark",
+      "score": 0.9,
+      "usable": true,
+      "rejected": false,
+      "reason": "图片整体偏暗，细节难以辨认，但并非全黑或模糊。",
+      "status": "ok"
+    },
+    {
+      "frame": "gradient(reanalyse)",
+      "photo_id": 3,
+      "label": "unknown",
+      "score": 0.0,
+      "usable": false,
+      "rejected": true,
+      "reason": null,
+      "status": "provider_unavailable"
+    }
+  ]
+}

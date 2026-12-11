@@ -22,12 +22,17 @@ import uuid
 import zlib
 from pathlib import Path
 
-VISION_PROMPT = """你是教学开发板摄像头的画面质量检查器。判断这张 240x240 环境照片是否可用。
-只输出一个 JSON 对象，不要其他文字：
-{"usable": true/false, "label": "clear"|"occluded"|"dark"|"blurred"|"unknown",
- "score": 0到1的小数, "reason": "一句中文说明"}
-score 是你对该判断的原始置信度（未经校准）。镜头被遮挡、全黑、严重模糊时 usable=false。
-无法判断时 label="unknown"，不要猜测场景内容，不要推断位置或人身风险。"""
+VISION_PROMPT = """请判断这张图片作为环境照片是否可用。镜头被遮挡、全黑、严重模糊都算不可用。
+只输出JSON：{"usable":true/false,"label":"clear"|"occluded"|"dark"|"blurred"|"unknown",
+"score":0到1,"reason":"一句中文"}
+score 是你对该判断的原始置信度（未经校准）。无法判断时 label="unknown"，
+不要猜测场景内容，不要推断位置或人身风险。"""
+
+# Ollama's native /api/chat rejected our PNG uploads in testing (the model
+# answered "no image provided"), while the same frame encoded as JPEG was seen
+# correctly.  Encode JPEG when a PIL-compatible encoder is available and fall
+# back to PNG; the provider name records which one was used.
+JPEG_QUALITY = 85
 
 CONFIDENCE_FLOOR = 0.55          # below this -> reject (拒识), ask to retake
 PROMPT_COOLDOWN_MS = 120_000     # one proactive prompt per device per 2 min
@@ -113,27 +118,90 @@ class OpenAIVisionProvider:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model_version = model
+        # Local Ollama serves the same models on its native /api/chat, which
+        # handles image input reliably (the /v1 shim dropped images in testing).
+        self.ollama_native = "11434" in self.base_url
 
     def analyse(self, png_bytes: bytes, bmp: bytes) -> dict:
         import httpx
-        b64 = base64.b64encode(png_bytes).decode()
+        payload, mime = png_bytes, "image/png"
+        try:  # prefer JPEG for local Ollama (PNG was silently dropped in testing)
+            from PIL import Image
+            import io
+            buf = io.BytesIO()
+            Image.open(io.BytesIO(png_bytes)).convert("RGB").save(buf, "JPEG", quality=JPEG_QUALITY)
+            payload, mime = buf.getvalue(), "image/jpeg"
+        except Exception:
+            pass
+        b64 = base64.b64encode(payload).decode()
         try:
-            resp = httpx.post(
-                f"{self.base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {self.api_key}"},
-                json={"model": self.model_version, "temperature": 0.0,
-                      "messages": [{"role": "user", "content": [
-                          {"type": "text", "text": VISION_PROMPT},
-                          {"type": "image_url",
-                           "image_url": {"url": f"data:image/png;base64,{b64}"}},
-                      ]}]},
-                timeout=90.0,
-            )
+            if self.ollama_native:
+                root = self.base_url.rsplit("/v1", 1)[0]
+                resp = httpx.post(
+                    f"{root}/api/chat",
+                    json={"model": self.model_version, "stream": False,
+                          "options": {"temperature": 0},
+                          "messages": [{"role": "user", "content": VISION_PROMPT,
+                                        "images": [b64]}]},
+                    timeout=240.0,
+                )
+            else:
+                resp = httpx.post(
+                    f"{self.base_url}/chat/completions",
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    json={"model": self.model_version, "temperature": 0.0,
+                          "messages": [{"role": "user", "content": [
+                              {"type": "text", "text": VISION_PROMPT},
+                              {"type": "image_url",
+                               "image_url": {"url": f"data:{mime};base64,{b64}"}},
+                          ]}]},
+                    timeout=240.0,   # local vision models can take >90s cold
+                )
         except httpx.HTTPError as exc:
             raise VisionError(f"视觉服务连接失败：{exc}") from exc
         if resp.status_code != 200:
             raise VisionError(f"视觉服务返回 {resp.status_code}: {resp.text[:200]}")
-        content = resp.json()["choices"][0]["message"].get("content") or ""
+        if self.ollama_native:
+            content = resp.json()["message"].get("content") or ""
+        else:
+            content = resp.json()["choices"][0]["message"].get("content") or ""
+        # Local vision models occasionally answer "no image provided" for an
+        # image that IS attached.  That is a non-answer, not a verdict: retry
+        # once with a minimal prompt, and otherwise raise so the row is stored
+        # as provider_unavailable instead of a fabricated "unusable" label.
+        if "未提供图片" in content or "看不到图片" in content:
+            try:
+                if self.ollama_native:
+                    root = self.base_url.rsplit("/v1", 1)[0]
+                    resp = httpx.post(
+                        f"{root}/api/chat",
+                        json={"model": self.model_version, "stream": False,
+                              "options": {"temperature": 0},
+                              "messages": [{"role": "user",
+                                            "content": "这张图片是否可用？",
+                                            "images": [b64]}]},
+                        timeout=240.0,
+                    )
+                else:
+                    resp = httpx.post(
+                        f"{self.base_url}/chat/completions",
+                        headers={"Authorization": f"Bearer {self.api_key}"},
+                        json={"model": self.model_version, "temperature": 0.0,
+                              "messages": [{"role": "user", "content": [
+                                  {"type": "text", "text": "这张图片是否可用？"},
+                                  {"type": "image_url",
+                                   "image_url": {"url": f"data:{mime};base64,{b64}"}},
+                              ]}]},
+                        timeout=240.0,
+                    )
+                if self.ollama_native:
+                    content = resp.json()["message"].get("content") or ""
+                else:
+                    content = resp.json()["choices"][0]["message"].get("content") or ""
+            except httpx.HTTPError:
+                pass
+            if "未提供图片" in content or "看不到图片" in content:
+                raise VisionError("视觉模型未接收到图像（模型自述看不到图片），本次不作为判断结果")
         # Local models often wrap JSON in ```json fences; strip them first.
         fenced = content.strip()
         if fenced.startswith("```"):
@@ -143,8 +211,7 @@ class OpenAIVisionProvider:
             content = fenced
         start, end = content.find("{"), content.rfind("}")
         if start < 0 or end <= start:
-            raise VisionError(f"视觉模型输出不是结构化 JSON：{content[:120]}")
-        try:
+            raise VisionError(f"视觉模型输出不是结构化 JSON：{content[:120]}")        try:
             data = json.loads(content[start:end + 1])
         except json.JSONDecodeError as exc:
             raise VisionError(f"视觉结果解析失败：{exc}") from exc

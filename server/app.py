@@ -20,6 +20,15 @@ from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parent
 
+try:  # package import (python -m unittest server.test_server)
+    from .assistant import AssistantError, build_assistant
+    from .vision import VisionError, build_vision
+    from .context import ContextService
+except ImportError:  # direct execution from server/ directory
+    from assistant import AssistantError, build_assistant  # type: ignore
+    from vision import VisionError, build_vision  # type: ignore
+    from context import ContextService  # type: ignore
+
 
 def load_dotenv(path: Path) -> None:
     """Tiny dependency-free .env reader; environment variables win."""
@@ -53,6 +62,10 @@ class TelemetrySample(BaseModel):
     accel_range_g: int = Field(ge=0)
     accel_id: str = Field(max_length=16)
     accel_chip: str = Field(default="", max_length=32)
+    # "sntp" = device wall clock synced; "relative" = captured_at_ms is 0 and
+    # only uptime_s ordering is meaningful.  Older firmware omits the field;
+    # infer it from captured_at_ms instead of trusting a default.
+    time_quality: Literal["sntp", "relative"] | None = None
     uptime_s: int = Field(ge=0)
     cpu_mhz: int = Field(ge=0)
     rssi: int
@@ -104,6 +117,32 @@ class DeviceEventResponse(BaseModel):
     message: str = Field(default="", max_length=280)
 
 
+class AssistantChatRequest(BaseModel):
+    session_id: str | None = Field(default=None, max_length=64)
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class AssistantCancelRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=64)
+    reply_id: str | None = Field(default=None, max_length=64)
+
+
+class VisionCorrectionRequest(BaseModel):
+    label: Literal["clear", "occluded", "dark", "blurred", "unknown"]
+    usable: bool
+    note: str = Field(default="", max_length=240)
+
+
+class PromptActionRequest(BaseModel):
+    action: Literal["confirm_retake", "ignore", "later", "disable_prompts", "restore_defaults"]
+
+
+class PreferenceSetRequest(BaseModel):
+    device_id: str = Field(min_length=1, max_length=64)
+    key: str = Field(min_length=1, max_length=64)
+    value: str = Field(min_length=1, max_length=32)
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS telemetry (
   id INTEGER PRIMARY KEY,
@@ -119,6 +158,7 @@ CREATE TABLE IF NOT EXISTS telemetry (
   uptime_s INTEGER NOT NULL, cpu_mhz INTEGER NOT NULL, rssi INTEGER NOT NULL, ip TEXT NOT NULL,
   lcd_frames INTEGER NOT NULL DEFAULT 0, lcd_fps REAL NOT NULL DEFAULT 0, lcd_err INTEGER NOT NULL DEFAULT 0,
   source TEXT NOT NULL DEFAULT 'periodic', request_id TEXT,
+  time_quality TEXT NOT NULL DEFAULT 'relative',
   UNIQUE(device_id, boot_id, sequence)
 );
 CREATE INDEX IF NOT EXISTS telemetry_time_idx ON telemetry(device_id, captured_at_ms DESC);
@@ -179,6 +219,7 @@ ADDED_COLUMNS = {
     "lcd_err": "INTEGER NOT NULL DEFAULT 0",
     "source": "TEXT NOT NULL DEFAULT 'periodic'",
     "request_id": "TEXT",
+    "time_quality": "TEXT NOT NULL DEFAULT 'relative'",
 }
 
 TASK_ADDED_COLUMNS = {
@@ -277,6 +318,7 @@ class Store:
                 s.accel_x_g, s.accel_y_g, s.accel_z_g, s.accel_mag_g, s.accel_range_g,
                 s.accel_id, s.accel_chip or {"0x90": "QMA6100P", "0xE7": "QMA7981"}.get(s.accel_id, "Unknown"),
                 s.uptime_s, s.cpu_mhz, s.rssi, s.ip, s.lcd_frames, s.lcd_fps, s.lcd_err, source, request_id,
+                s.time_quality or ("sntp" if s.captured_at_ms > 0 else "relative"),
             )
             for s in batch.samples
         ]
@@ -285,8 +327,9 @@ class Store:
               device_id, boot_id, sequence, captured_at_ms, received_at_ms,
               temp_c, heap_int, heap_psram, fps, jpeg, accel_ok,
               accel_x_g, accel_y_g, accel_z_g, accel_mag_g, accel_range_g,
-              accel_id, accel_chip, uptime_s, cpu_mhz, rssi, ip, lcd_frames, lcd_fps, lcd_err, source, request_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              accel_id, accel_chip, uptime_s, cpu_mhz, rssi, ip, lcd_frames, lcd_fps, lcd_err, source, request_id,
+              time_quality
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
         ids = []
         for row in rows:
@@ -325,6 +368,8 @@ class Store:
         """Keep one current sample per device without growing SQLite history."""
         received_at_ms = int(time.time() * 1000)
         sample = batch.samples[-1].model_dump()
+        if not sample.get("time_quality"):
+            sample["time_quality"] = "sntp" if sample["captured_at_ms"] > 0 else "relative"
         sample.update(device_id=batch.device_id, received_at_ms=received_at_ms, source="live")
         with self._live_lock:
             self._live_samples[batch.device_id] = sample
@@ -594,6 +639,126 @@ class Store:
         with self.connect() as conn:
             return [dict(row) for row in conn.execute(sql, values)]
 
+    # ---------------- Week 10: per-source observation vs current state -------
+    # Each source keeps its own four-state lifecycle.  "stale" only means the
+    # newest observation is older than the freshness window - never a hardware
+    # fault.  Sources without hardware (location on this board) stay
+    # "not_attempted" and say so; no coordinates are invented.
+
+    SOURCE_STALE_AFTER_MS = {
+        "imu": 30_000,
+        "temperature": 30_000,
+        "network": 30_000,
+        "camera": 120_000,
+        "photo": 7 * 86400_000,
+    }
+
+    def device_state(self, device_id: str) -> dict:
+        now = int(time.time() * 1000)
+        with self.connect() as conn:
+            device = conn.execute("SELECT * FROM devices WHERE device_id=?", (device_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM telemetry WHERE device_id=? "
+                "ORDER BY COALESCE(NULLIF(captured_at_ms, 0), received_at_ms) DESC LIMIT 1",
+                (device_id,),
+            ).fetchone()
+            photo = conn.execute(
+                "SELECT * FROM photos WHERE device_id=? ORDER BY received_at_ms DESC LIMIT 1",
+                (device_id,),
+            ).fetchone()
+        live = self.latest_live(device_id)
+
+        def age_and_state(observed_ms: int | None, stale_ms: int, ok: bool = True,
+                          attempted: bool = True) -> tuple[str, int | None]:
+            if not attempted:
+                return "not_attempted", None
+            if observed_ms is None:
+                return "not_attempted", None
+            if not ok:
+                return "failed", None
+            age = max(0, now - observed_ms)
+            return ("stale" if age > stale_ms else "ok"), age
+
+        sources: dict[str, dict] = {}
+        sample = dict(row) if row else None
+        observed = None
+        if sample:
+            observed = sample["captured_at_ms"] or sample["received_at_ms"]
+        time_quality = (sample or {}).get("time_quality", "relative")
+
+        imu_ok = bool(sample["accel_ok"]) if sample else False
+        state, age = age_and_state(observed, self.SOURCE_STALE_AFTER_MS["imu"], ok=imu_ok,
+                                   attempted=sample is not None)
+        sources["imu"] = {
+            "state": state, "age_ms": age,
+            "observed_at_ms": sample["captured_at_ms"] if sample else None,
+            "received_at_ms": sample["received_at_ms"] if sample else None,
+            "time_quality": time_quality,
+            "detail": (None if sample else "尚无遥测记录") if imu_ok or not sample
+                      else "加速度计报告读取失败（accel_ok=false），不代表整板故障",
+            "value": {"x_g": sample["accel_x_g"], "y_g": sample["accel_y_g"],
+                      "z_g": sample["accel_z_g"]} if sample and imu_ok else None,
+        }
+        state, age = age_and_state(observed, self.SOURCE_STALE_AFTER_MS["temperature"],
+                                   attempted=sample is not None)
+        sources["temperature"] = {
+            "state": state, "age_ms": age,
+            "observed_at_ms": sample["captured_at_ms"] if sample else None,
+            "received_at_ms": sample["received_at_ms"] if sample else None,
+            "time_quality": time_quality,
+            "value": {"temp_c": sample["temp_c"]} if sample else None,
+        }
+        # Network presence is derived from any recent contact, not a sensor.
+        contact = device["last_seen_at_ms"] if device else None
+        state, age = age_and_state(contact, self.SOURCE_STALE_AFTER_MS["network"],
+                                   attempted=device is not None)
+        sources["network"] = {
+            "state": state, "age_ms": age,
+            "observed_at_ms": None, "received_at_ms": contact,
+            "time_quality": "server_clock",
+            "detail": "由服务器最近收到该设备任意消息的时间推得，非独立网络传感器",
+            "value": {"rssi": sample["rssi"], "ip": sample["ip"]} if sample else None,
+        }
+        # Camera viewfinder statistics ride along with telemetry.
+        cam_ok = (sample["lcd_err"] == 0) if sample else False
+        state, age = age_and_state(observed, self.SOURCE_STALE_AFTER_MS["camera"], ok=cam_ok,
+                                   attempted=sample is not None)
+        sources["camera"] = {
+            "state": state, "age_ms": age,
+            "observed_at_ms": sample["captured_at_ms"] if sample else None,
+            "received_at_ms": sample["received_at_ms"] if sample else None,
+            "time_quality": time_quality,
+            "detail": None if cam_ok or not sample else f"推屏失败计数 lcd_err={sample['lcd_err']}",
+            "value": {"fps": sample["fps"], "lcd_fps": sample["lcd_fps"]} if sample else None,
+        }
+        if photo:
+            state, age = age_and_state(photo["captured_at_ms"] or photo["received_at_ms"],
+                                       self.SOURCE_STALE_AFTER_MS["photo"])
+            sources["photo"] = {
+                "state": state, "age_ms": age,
+                "observed_at_ms": photo["captured_at_ms"], "received_at_ms": photo["received_at_ms"],
+                "time_quality": time_quality,
+                "detail": "最近一次远程拍照；历史照片不冒充当前画面",
+                "value": {"photo_id": photo["id"], "request_id": photo["request_id"]},
+            }
+        else:
+            sources["photo"] = {"state": "not_attempted", "age_ms": None,
+                                "observed_at_ms": None, "received_at_ms": None,
+                                "time_quality": None, "detail": "尚未执行过远程拍照", "value": None}
+        sources["location"] = {
+            "state": "not_attempted", "age_ms": None,
+            "observed_at_ms": None, "received_at_ms": None, "time_quality": None,
+            "detail": "本开发板无 GNSS 硬件，从未尝试定位；不提供任何坐标",
+            "value": None,
+        }
+        return {
+            "device_id": device_id,
+            "generated_at_ms": now,
+            "known_device": device is not None,
+            "live_received_at_ms": live["received_at_ms"] if live else None,
+            "sources": sources,
+        }
+
 
 def create_app(database: Path | None = None, api_key: str | None = None,
                dashboard_host: str | None = None, ingest_host: str | None = None) -> FastAPI:
@@ -605,6 +770,9 @@ def create_app(database: Path | None = None, api_key: str | None = None,
         raise RuntimeError("REMOTE_DASHBOARD_HOST and REMOTE_INGEST_HOST must be set together")
     app = FastAPI(title="ESP32 Telemetry Collector", version="1.0")
     app.state.store = store
+    app.state.assistant = build_assistant(store)
+    app.state.vision = build_vision(store)
+    app.state.context = ContextService(store)
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
     def require_api_key(provided: str | None = Header(default=None, alias="X-Api-Key")) -> None:
@@ -662,6 +830,86 @@ def create_app(database: Path | None = None, api_key: str | None = None,
     @app.get("/api/v1/devices")
     def get_devices():
         return {"devices": store.list_devices()}
+
+    @app.get("/api/v1/device-state")
+    def get_device_state(device_id: str):
+        """Week 10: independent per-source state, data age and time quality."""
+        return store.device_state(device_id)
+
+    # ---------------- Week 4-6: natural-language assistant ------------------
+    @app.post("/api/v1/assistant/chat")
+    def assistant_chat(body: AssistantChatRequest, request: Request):
+        assistant = request.app.state.assistant
+        try:
+            return assistant.chat(body.session_id, body.text)
+        except AssistantError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/v1/assistant/cancel")
+    def assistant_cancel(body: AssistantCancelRequest, request: Request):
+        """Week 6: mark a reply cancelled so a late result is never spoken."""
+        return request.app.state.assistant.cancel(body.session_id, body.reply_id)
+
+    @app.get("/api/v1/assistant/reply-status")
+    def assistant_reply_status(session_id: str, reply_id: str, request: Request):
+        return {"cancelled": request.app.state.assistant.reply_cancelled(session_id, reply_id)}
+
+    # ---------------- Week 8-9: vision results, corrections, prompts ----------
+    @app.get("/api/v1/vision-results")
+    def get_vision_results(device_id: str | None = None, request: Request = None):
+        return {"results": request.app.state.vision.list_results(device_id)}
+
+    @app.post("/api/v1/vision-results/{photo_id}/analyse")
+    def analyse_photo(photo_id: int, request: Request):
+        try:
+            return request.app.state.vision.analyse_photo(photo_id)
+        except VisionError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/v1/vision-results/{result_id}/correct")
+    def correct_vision(result_id: int, body: VisionCorrectionRequest, request: Request):
+        try:
+            return request.app.state.vision.correct(result_id, body.label, body.usable, body.note)
+        except VisionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/v1/prompts")
+    def get_prompts(device_id: str | None = None, request: Request = None):
+        return {"prompts": request.app.state.vision.list_prompts(device_id)}
+
+    @app.post("/api/v1/prompts/{prompt_id}/act")
+    def act_prompt(prompt_id: str, body: PromptActionRequest, request: Request):
+        try:
+            return request.app.state.vision.act_on_prompt(prompt_id, body.action)
+        except VisionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/v1/prompt-stats")
+    def prompt_stats(device_id: str, request: Request):
+        return request.app.state.vision.prompt_stats(device_id)
+
+    # ---------------- Week 12: versioned, revertible preferences --------------
+    @app.get("/api/v1/preferences")
+    def get_preferences(device_id: str, request: Request):
+        return {"device_id": device_id,
+                "preferences": request.app.state.vision.get_preferences(device_id),
+                "history": request.app.state.vision.preference_history(device_id)}
+
+    @app.put("/api/v1/preferences")
+    def set_preference(body: PreferenceSetRequest, request: Request):
+        try:
+            return request.app.state.vision.set_preference(body.device_id, body.key, body.value)
+        except VisionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/v1/preferences/reset")
+    def reset_preferences(body: DeviceEventDeviceRef, request: Request):
+        return request.app.state.vision.reset_preferences(body.device_id)
+
+    # ---------------- Week 11: three-layer explainable context ----------------
+    @app.get("/api/v1/context")
+    def get_context(device_id: str, request: Request):
+        return request.app.state.context.build(device_id)
 
     @app.post("/api/v1/device-events", status_code=201)
     def create_device_event(event: DeviceEventCreate, _: None = Depends(require_api_key)):
@@ -778,11 +1026,19 @@ def create_app(database: Path | None = None, api_key: str | None = None,
             raise HTTPException(status_code=415, detail="photo content type must be image/bmp")
         payload = await request.body()
         try:
-            return store.complete_photo_task(request_id, device_id, captured_at_ms, payload)
+            completed = store.complete_photo_task(request_id, device_id, captured_at_ms, payload)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        # Week 8: analyse each newly completed photo exactly once.  Analysis
+        # failure never breaks the upload path; it is recorded explicitly.
+        if completed.get("status") == "completed" and completed.get("photo_id"):
+            try:
+                request.app.state.vision.analyse_photo(completed["photo_id"])
+            except VisionError:
+                pass   # already persisted as provider_unavailable inside analyse
+        return completed
 
     @app.post("/api/v1/capture-tasks/{request_id}/fail")
     def fail_capture_task(request_id: str, failure: TaskFailure, _: None = Depends(require_api_key)):

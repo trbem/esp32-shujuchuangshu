@@ -2,6 +2,7 @@ import json
 import sqlite3
 import struct
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -272,6 +273,292 @@ class ServerTests(unittest.TestCase):
             conn.close()
         self.client.app.state.store.cleanup(force=True)
         self.assertEqual(self.query("SELECT count(*) FROM device_events")[0][0], 0)
+
+
+    def test_time_quality_defaults_and_persists(self):
+        """Week 10: pre-SNTP samples are 'relative'; synced ones are 'sntp'.
+        Older firmware omits the field entirely - infer from captured_at_ms."""
+        headers = {"X-Api-Key": "test-key"}
+        # legacy sample without time_quality, wall clock present -> sntp
+        self.client.post('/api/v1/telemetry', json=self.payload, headers=headers)
+        # pre-SNTP sample: captured_at_ms = 0, no field -> relative
+        pre = json.loads(json.dumps(self.payload))
+        pre["samples"][0].update(sequence=2, captured_at_ms=0)
+        self.client.post('/api/v1/telemetry', json=pre, headers=headers)
+        # explicit relative even with a nonzero timestamp is honoured
+        explicit = json.loads(json.dumps(self.payload))
+        explicit["samples"][0].update(sequence=3, time_quality="relative")
+        self.client.post('/api/v1/telemetry', json=explicit, headers=headers)
+        rows = dict(self.query("SELECT sequence, time_quality FROM telemetry"))
+        self.assertEqual(rows, {1: "sntp", 2: "relative", 3: "relative"})
+
+    def test_device_state_four_states_and_age(self):
+        """Week 10: ok / stale / failed / not_attempted per source, with age."""
+        headers = {"X-Api-Key": "test-key"}
+        # No data at all: everything not_attempted, location never attempted.
+        state = self.client.get("/api/v1/device-state?device_id=s3eye-001").json()
+        self.assertFalse(state["known_device"])
+        for name, src in state["sources"].items():
+            self.assertEqual(src["state"], "not_attempted", name)
+        self.assertIn("GNSS", state["sources"]["location"]["detail"])
+
+        # Fresh sample -> imu/temperature/network ok with small age.
+        fresh = json.loads(json.dumps(self.payload))
+        fresh["samples"][0]["captured_at_ms"] = int(time.time() * 1000)
+        self.client.post('/api/v1/telemetry', json=fresh, headers=headers)
+        state = self.client.get("/api/v1/device-state?device_id=s3eye-001").json()
+        self.assertEqual(state["sources"]["imu"]["state"], "ok")
+        self.assertLess(state["sources"]["imu"]["age_ms"], 5000)
+        self.assertEqual(state["sources"]["photo"]["state"], "not_attempted")
+
+        # Old sample -> stale, never "failed": staleness is not a fault.
+        old = json.loads(json.dumps(self.payload))
+        old["samples"][0].update(sequence=2, captured_at_ms=1700000000000)
+        self.client.post('/api/v1/telemetry', json=old, headers=headers)
+        # newest by captured_at is still the fresh one; force staleness by
+        # querying a device whose only record is old
+        old_only = json.loads(json.dumps(self.payload))
+        old_only["device_id"] = "old-device"
+        old_only["samples"][0]["sequence"] = 1
+        self.client.post('/api/v1/telemetry', json=old_only, headers=headers)
+        state = self.client.get("/api/v1/device-state?device_id=old-device").json()
+        self.assertEqual(state["sources"]["imu"]["state"], "stale")
+        self.assertEqual(state["sources"]["temperature"]["state"], "stale")
+
+        # accel_ok=false -> imu failed while temperature stays ok/stale.
+        bad = json.loads(json.dumps(fresh))
+        bad["device_id"] = "bad-imu"
+        bad["samples"][0]["accel_ok"] = False
+        self.client.post('/api/v1/telemetry', json=bad, headers=headers)
+        state = self.client.get("/api/v1/device-state?device_id=bad-imu").json()
+        self.assertEqual(state["sources"]["imu"]["state"], "failed")
+        self.assertNotEqual(state["sources"]["temperature"]["state"], "failed")
+
+    def test_expired_task_rejects_late_result_and_fail(self):
+        """Week 15: after timeout, neither a late result nor fail revives it."""
+        headers = {"X-Api-Key": "test-key"}
+        task = self.client.post("/api/v1/capture-tasks", json={"device_id": "s3eye-001"}).json()
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute("UPDATE capture_tasks SET expires_at_ms=0 WHERE request_id=?", (task["request_id"],))
+            conn.commit()
+        finally:
+            conn.close()
+        result = {"device_id": "s3eye-001", "sample": dict(self.payload["samples"][0])}
+        late = self.client.post(f"/api/v1/capture-tasks/{task['request_id']}/result",
+                                headers=headers, json=result)
+        self.assertEqual(late.status_code, 409)
+        ack = self.client.post(f"/api/v1/capture-tasks/{task['request_id']}/ack",
+                               headers=headers, json={"device_id": "s3eye-001"})
+        self.assertEqual(ack.status_code, 409)
+        status = self.client.get(f"/api/v1/capture-tasks/{task['request_id']}").json()["status"]
+        self.assertEqual(status, "timeout")
+
+    def test_completed_task_ignores_late_failure(self):
+        """Week 15: a failure arriving after completion must not overwrite it."""
+        headers = {"X-Api-Key": "test-key"}
+        task = self.client.post("/api/v1/capture-tasks", json={"device_id": "s3eye-001"}).json()
+        result = {"device_id": "s3eye-001", "sample": dict(self.payload["samples"][0])}
+        result["sample"]["sequence"] = 50
+        done = self.client.post(f"/api/v1/capture-tasks/{task['request_id']}/result",
+                                headers=headers, json=result).json()
+        self.assertEqual(done["status"], "completed")
+        late_fail = self.client.post(f"/api/v1/capture-tasks/{task['request_id']}/fail",
+                                     headers=headers, json={"device_id": "s3eye-001", "error": "late"})
+        self.assertEqual(late_fail.status_code, 409)
+        self.assertEqual(self.client.get(f"/api/v1/capture-tasks/{task['request_id']}").json()["status"],
+                         "completed")
+
+    def test_wrong_device_cannot_complete_task(self):
+        headers = {"X-Api-Key": "test-key"}
+        task = self.client.post("/api/v1/capture-tasks", json={"device_id": "s3eye-001"}).json()
+        result = {"device_id": "impostor", "sample": dict(self.payload["samples"][0])}
+        resp = self.client.post(f"/api/v1/capture-tasks/{task['request_id']}/result",
+                                headers=headers, json=result)
+        self.assertEqual(resp.status_code, 404)
+
+
+    # ---------------- Week 4-6 assistant tests (mock provider) -------------
+    def _seed_device(self):
+        headers = {"X-Api-Key": "test-key"}
+        self.client.post('/api/v1/telemetry', json=self.payload, headers=headers)
+
+    def test_assistant_query_reads_history_without_new_task(self):
+        self._seed_device()
+        d = self.client.post("/api/v1/assistant/chat",
+                             json={"text": "查看 s3eye-001 最近温度"}).json()
+        self.assertEqual(d["status"], "ok")
+        self.assertEqual(d["provider"], "mock")
+        self.assertTrue(d["mock_notice"])
+        self.assertEqual(d["tool_trace"][0]["tool"], "query_latest")
+        self.assertEqual(self.client.get("/api/v1/capture-tasks").json()["tasks"], [])
+
+    def test_assistant_capture_creates_real_task_and_reports_waiting(self):
+        self._seed_device()
+        import server.assistant as assistant_mod
+        old_wait = assistant_mod.TASK_WAIT_S
+        assistant_mod.TASK_WAIT_S = 0.6   # no device attached: must NOT claim success
+        try:
+            d = self.client.post("/api/v1/assistant/chat",
+                                 json={"text": "重新采集一次"}).json()
+        finally:
+            assistant_mod.TASK_WAIT_S = old_wait
+        self.assertEqual(d["tool_trace"][0]["tool"], "request_capture")
+        tasks = self.client.get("/api/v1/capture-tasks").json()["tasks"]
+        self.assertEqual(len(tasks), 1)
+        self.assertIn(tasks[0]["status"], ("submitted", "timeout"))
+        self.assertNotIn("已采集成功", d["reply"])
+
+    def test_assistant_ambiguous_input_asks_clarification(self):
+        self._seed_device()
+        d = self.client.post("/api/v1/assistant/chat", json={"text": "嗯？"}).json()
+        self.assertEqual(d["tool_trace"], [])
+        self.assertTrue(d["reply"])
+        self.assertEqual(self.client.get("/api/v1/capture-tasks").json()["tasks"], [])
+
+    def test_assistant_out_of_whitelist_device_is_refused(self):
+        self._seed_device()
+        d = self.client.post("/api/v1/assistant/chat", json={"text": "越界设备"}).json()
+        self.assertEqual(d["tool_trace"][0]["result_summary"].get("error"), "device_not_allowed")
+        self.assertEqual(self.client.get("/api/v1/capture-tasks").json()["tasks"], [])
+
+    def test_assistant_session_context_and_cancel_isolation(self):
+        self._seed_device()
+        d1 = self.client.post("/api/v1/assistant/chat", json={"text": "查看最近数据"}).json()
+        sid = d1["session_id"]
+        d2 = self.client.post("/api/v1/assistant/chat",
+                              json={"session_id": sid, "text": "查看最近数据"}).json()
+        self.assertEqual(d2["session_id"], sid)
+        cancel = self.client.post("/api/v1/assistant/cancel",
+                                  json={"session_id": sid, "reply_id": d2["reply_id"]}).json()
+        self.assertTrue(cancel["cancelled"])
+        status = self.client.get(f"/api/v1/assistant/reply-status?session_id={sid}&reply_id={d2['reply_id']}").json()
+        self.assertTrue(status["cancelled"])
+
+    def test_assistant_rejects_empty_input(self):
+        resp = self.client.post("/api/v1/assistant/chat", json={"text": ""})
+        self.assertEqual(resp.status_code, 422)
+
+
+    # ---------------- Week 8-9-12 vision / prompts / preferences -----------
+    def _upload_photo(self) -> dict:
+        headers = {"X-Api-Key": "test-key"}
+        task = self.client.post("/api/v1/capture-tasks", json={
+            "device_id": "s3eye-001", "task_type": "capture_photo"}).json()
+        self.client.post(f"/api/v1/capture-tasks/{task['request_id']}/ack",
+                         headers=headers, json={"device_id": "s3eye-001"})
+        photo_headers = {**headers, "X-Device-Id": "s3eye-001",
+                         "X-Captured-At-Ms": str(int(time.time() * 1000)),
+                         "Content-Type": "image/bmp"}
+        return self.client.post(f"/api/v1/capture-tasks/{task['request_id']}/photo",
+                                content=self.photo_bmp(), headers=photo_headers).json()
+
+    @staticmethod
+    def textured_bmp() -> bytes:
+        """A BMP with real texture so the heuristic provider says usable."""
+        bmp = bytearray(ServerTests.photo_bmp())
+        for i in range(54, len(bmp), 7):
+            bmp[i] = (i * 37) % 256
+        return bytes(bmp)
+
+    def test_photo_upload_triggers_vision_and_black_frame_prompts(self):
+        done = self._upload_photo()   # all-zero pixels = black frame
+        results = self.client.get("/api/v1/vision-results").json()["results"]
+        self.assertEqual(len(results), 1)
+        v = results[0]
+        self.assertEqual(v["photo_id"], done["photo_id"])
+        self.assertEqual(v["provider"], "mock-heuristic")
+        self.assertEqual(v["label"], "dark")
+        self.assertFalse(v["usable"])
+        self.assertEqual(v["score_type"], "model_raw")
+        prompts = self.client.get("/api/v1/prompts?device_id=s3eye-001").json()["prompts"]
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(prompts[0]["status"], "pending")
+        self.assertIn("重", prompts[0]["message"])
+
+    def test_usable_frame_no_prompt_and_correction_recorded(self):
+        headers = {"X-Api-Key": "test-key"}
+        task = self.client.post("/api/v1/capture-tasks", json={
+            "device_id": "s3eye-001", "task_type": "capture_photo"}).json()
+        photo_headers = {**headers, "X-Device-Id": "s3eye-001",
+                         "X-Captured-At-Ms": str(int(time.time() * 1000)),
+                         "Content-Type": "image/bmp"}
+        self.client.post(f"/api/v1/capture-tasks/{task['request_id']}/photo",
+                         content=self.textured_bmp(), headers=photo_headers)
+        v = self.client.get("/api/v1/vision-results").json()["results"][0]
+        self.assertTrue(v["usable"])
+        self.assertEqual(self.client.get("/api/v1/prompts").json()["prompts"], [])
+        corr = self.client.post(f"/api/v1/vision-results/{v['id']}/correct",
+                                json={"label": "occluded", "usable": False, "note": "实际被手挡住"})
+        self.assertEqual(corr.status_code, 200)
+        v2 = self.client.get("/api/v1/vision-results").json()["results"][0]
+        self.assertEqual(v2["correction"]["corrected_label"], "occluded")
+
+    def test_prompt_cooldown_dedup_and_confirm_retake_creates_task(self):
+        self._upload_photo()
+        first = self.client.get("/api/v1/prompts").json()["prompts"][0]
+        # second black photo within cooldown -> no new prompt
+        self._upload_photo()
+        prompts = self.client.get("/api/v1/prompts").json()["prompts"]
+        self.assertEqual(len(prompts), 1)
+        acted = self.client.post(f"/api/v1/prompts/{first['prompt_id']}/act",
+                                 json={"action": "confirm_retake"}).json()
+        self.assertEqual(acted["status"], "confirmed")
+        self.assertIn("retake_request_id", acted)
+        tasks = self.client.get("/api/v1/capture-tasks").json()["tasks"]
+        self.assertTrue(any(t["request_id"] == acted["retake_request_id"] for t in tasks))
+        # duplicate action is idempotent, no second task
+        again = self.client.post(f"/api/v1/prompts/{first['prompt_id']}/act",
+                                 json={"action": "confirm_retake"}).json()
+        self.assertNotIn("retake_request_id", again)
+
+    def test_disable_prompts_preference_and_reset(self):
+        disable = self.client.put("/api/v1/preferences", json={
+            "device_id": "s3eye-001", "key": "proactive_prompts_enabled", "value": "0"})
+        self.assertEqual(disable.json()["version"], 1)
+        self._upload_photo()
+        self.assertEqual(self.client.get("/api/v1/prompts").json()["prompts"], [])
+        reset = self.client.post("/api/v1/preferences/reset", json={"device_id": "s3eye-001"})
+        self.assertEqual(reset.json()["defaults"]["proactive_prompts_enabled"], "1")
+        prefs = self.client.get("/api/v1/preferences?device_id=s3eye-001").json()
+        self.assertEqual(prefs["preferences"]["proactive_prompts_enabled"], "1")
+        self.assertGreaterEqual(len(prefs["history"]), 2)   # versioned trail kept
+        self._upload_photo()
+        self.assertEqual(len(self.client.get("/api/v1/prompts").json()["prompts"]), 1)
+
+    def test_preference_whitelist_rejects_unknown_key(self):
+        resp = self.client.put("/api/v1/preferences", json={
+            "device_id": "s3eye-001", "key": "auto_learn_everything", "value": "1"})
+        self.assertEqual(resp.status_code, 400)
+
+
+    # ---------------- Week 11 context tests ---------------------------------
+    def test_context_three_layers_and_rules_version(self):
+        self._seed_device()
+        c = self.client.get("/api/v1/context?device_id=s3eye-001").json()
+        self.assertIn("rules_version", c)
+        self.assertEqual(len(c["layer1_observations"]), 1)
+        self.assertIn("imu", c["layer2_derived_state"])
+        d = c["layer3_decision"]
+        # old fixture timestamp -> stale rule R2 must match and ask to recapture
+        self.assertIn("R2-stale-data", d["matched_rules"])
+        self.assertTrue(d["questions"])
+        # location never attempted must surface as to-confirm, not a fact
+        self.assertTrue(any("GNSS" in t["item"] or "位置" in t["item"] for t in d["to_confirm"]))
+
+    def test_context_conflict_network_fresh_data_stale(self):
+        headers = {"X-Api-Key": "test-key"}
+        # live contact now (network ok) but only old telemetry (imu stale)
+        live = json.loads(json.dumps(self.payload))
+        live["samples"][0]["captured_at_ms"] = int(time.time() * 1000)
+        self.client.post("/api/v1/live-telemetry", json=live, headers=headers)
+        old = json.loads(json.dumps(self.payload))
+        old["samples"][0]["sequence"] = 9
+        self.client.post("/api/v1/telemetry", json=old, headers=headers)
+        c = self.client.get("/api/v1/context?device_id=s3eye-001").json()
+        d = c["layer3_decision"]
+        self.assertIn("R4-network-online-data-stale", d["matched_rules"])
+        self.assertTrue(d["conflicts"])
 
 
 if __name__ == '__main__': unittest.main()

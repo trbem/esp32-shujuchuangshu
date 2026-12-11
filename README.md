@@ -7,6 +7,29 @@ ESP32-S3-EYE 开发板自己跑一个 HTTP 服务，浏览器直接打开板子 
 板子还会把采样写入 Flash 队列并上传到**电脑端遥测服务**（`server/`），断网时缓存、
 恢复后补传，由电脑保存到 SQLite 并提供历史查询页面。见「电脑端遥测存储」一节。
 
+## 课程作业进度（AI交互原型与用户体验设计 · 18周）
+
+逐周实现说明、验证步骤与证据清单见 [`docs/weeks/`](docs/weeks/)；共同测试用例
+T01–T12 见 [`docs/test-plan.md`](docs/test-plan.md)；合并报告见
+[`docs/final-report.md`](docs/final-report.md)。
+
+| 周 | 功能 | 状态 |
+|---|---|---|
+| 1–3 | 采集—存储—Web、远程采集任务、按键LED闭环 | ✅ 已实现（实机日志待补） |
+| 4–6 | 自然语言助手（受限工具）、浏览器按键语音、澄清/取消/迟到隔离 | ✅ 代码+单测；真实模型调用待 .env 凭据 |
+| 7–9 | 按需拍照、画面可用性/遮挡分析、拒识/纠正、主动询问+冷却 | ✅ 代码+单测；真实视觉调用待凭据 |
+| 10–12 | 多源四态/数据年龄/time_quality、三层上下文规则、版本化偏好回退 | ✅ 代码+单测 |
+| 13 | 目标端 esp-dl 推理（SD卡模型，run_location=device） | ✅ build 通过；实机待烧录 |
+| 14–15 | 断网补传/去重/板端过期校验、异常注入脚本 | ✅ 机制+单测；实测存档待做 |
+| 16–18 | 两轮同伴测试、个人迁移、验收归档 | 🟡 模板/工具就绪；待真实参与者与实机 |
+
+新增服务端模块：`server/assistant.py`（语言）、`server/vision.py`（视觉+询问+偏好）、
+`server/context.py` + `server/rules.json`（上下文）；板端 `main/local_infer.cpp`（esp-dl）。
+运行时模型凭据只放 git-ignore 的 `server/.env`（见 `.env.example`）。
+
+**分区变更注意**：接入 esp-dl 后 factory 2MB→3MB、telemetry 6080KB→5056KB
+（离线缓存约 9 小时）。烧录本版本会覆盖板上原有分区表与 Flash 数据。
+
 ## 功能
 
 | 接口 | 说明 |
@@ -113,7 +136,7 @@ idf.py -p COM5 flash
 ## 电脑端遥测存储
 
 固件每 500 ms 更新板载面板，并每 **5 秒**把当前传感器快照写入 Flash 队列并上传到电脑。
-电脑未开机、服务未运行或网络中断时，数据会留在 6080 KB 的 `telemetry` 分区；恢复连接后，
+电脑未开机、服务未运行或网络中断时，数据会留在 5056 KB 的 `telemetry` 分区；恢复连接后，
 设备以每批最多 20 条的方式补传。服务器以 `(device_id, boot_id, sequence)` 去重，因此重传不会
 产生重复记录。队列写满时会淘汰最旧尚未上传的数据，并在 `/data` 中报告 `telemetry_dropped`。
 
@@ -216,7 +239,7 @@ New-NetFirewallRule -DisplayName "ESP32 Telemetry 8080" -Direction Inbound -Acti
 - `Telemetry device ID`：多块板子时为每块板子设不同值。
 
 真实密钥只保存在 git-ignore 的 `sdkconfig` 和 `server/.env`，不要提交。分区表已改为 2 MB 应用
-和 6080 KB 遥测队列，烧录本版本会覆盖板上原有分区表与 Flash 数据。
+和 5056 KB 遥测队列（esp-dl 接入后 factory 扩至 3 MB），烧录本版本会覆盖板上原有分区表与 Flash 数据。
 
 ### 刷新历史与按需采集
 
@@ -299,15 +322,20 @@ firmware/
 │   ├── Kconfig.projbuild         # WiFi / 采样周期配置项
 │   ├── idf_component.yml         # 依赖：sensor_init / mdns / qma6100p
 │   ├── dashboard.html            # 面板页面（嵌入固件）
+│   ├── local_infer.h/.cpp        # 第13周：SD卡 esp-dl 目标端推理
 │   └── sensor_dashboard.c        # 主程序
-├── partitions.csv                 # 2 MB 固件 + 6080 KB 持久遥测队列
+├── partitions.csv                 # 3 MB 固件 + 5056 KB 持久遥测队列
 ├── server/
 │   ├── app.py                     # FastAPI + SQLite 接收、查询与导出
+│   ├── assistant.py               # 第4–6周：自然语言助手（受限工具）
+│   ├── vision.py                  # 第8–9/12周：视觉分析、主动询问、偏好
+│   ├── context.py / rules.json    # 第11周：三层上下文与版本化规则
 │   ├── static/index.html          # 历史曲线页面
 │   └── start-server.ps1           # Windows 一键启动
 └── tools/
     ├── _serial_port.py           # 无复位打开 USB Serial/JTAG（pyserial open 会复位板子）
     ├── http_probe.py             # 原始 socket 探测 HTTP 接口
+    ├── inject_anomalies.py       # 第15周：重复/乱序/过期/迟到注入并留证
     ├── serial_capture.py         # 抓 N 秒串口日志（被动，不复位板子）
     ├── serial_reset_capture.py   # 拉 DTR/RTS 复位板子并抓完整启动日志
     ├── soak.py                   # 长时间轮询 /data，查堆漂移 / 推屏停摆 / 重启
@@ -361,8 +389,8 @@ python tools/soak.py http://<板子IP> 600 30
 - **`vTaskDelay` 的 tick 陷阱**：`CONFIG_FREERTOS_HZ = 100`，所以 `pdMS_TO_TICKS(2)` 等于 **0**，
   而 `vTaskDelay(0)` 只让给同优先级或更高的任务 —— 会把 idle 任务饿死并触发任务看门狗
   （`task_wdt: CPU 0: lcd_refresh`）。LCD 刷新任务必须用 `vTaskDelay(1)`。
-- **`tlm_queue_init()` 仍要线性扫完整个 `telemetry` 分区**（6 MB / 128 B = 48640 槽位，
-  约 2.8 s），所以启动到 Wi-Fi 可用会多花这几秒。这是**每次开机一次性**的代价，
+- **`tlm_queue_init()` 仍要线性扫完整个 `telemetry` 分区**（5056 KB / 128 B = 40448 槽位，
+  约 2.3 s），所以启动到 Wi-Fi 可用会多花这几秒。这是**每次开机一次性**的代价，
   换来的好处是队列不需要任何 NVS 状态就能自愈（每个记录带 CRC + ACK 位，掉电可恢复）。
   想缩短就把 `partitions.csv` 里 `telemetry` 的 size 调小（代价是离线缓存时长等比下降：
   1 MB ≈ 8192 条 ≈ 11 小时）。

@@ -17,6 +17,13 @@ class ServerTests(unittest.TestCase):
         # otherwise turn a passing test into a teardown error.
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = Path(self.tmp.name) / "test.sqlite3"
+        # Force deterministic offline providers: a developer's real .env
+        # (ASSISTANT_PROVIDER=openai) must never leak into unit tests.
+        import os
+        from unittest import mock
+        self._env_patch = mock.patch.dict(os.environ, {"ASSISTANT_PROVIDER": "mock"}, clear=False)
+        self._env_patch.start()
+        self.addCleanup(self._env_patch.stop)
         self.client = TestClient(create_app(self.db, "test-key"))
         self.payload = {"device_id": "s3eye-001", "samples": [{
             "boot_id": "0000000000000001", "sequence": 1, "captured_at_ms": 1700000000000,

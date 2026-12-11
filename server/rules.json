@@ -1,0 +1,47 @@
+{
+  "rules_version": "1.0.0",
+  "freshness_window_ms": 30000,
+  "description": "第11周规则级事件关联：仅用有限规则与有效时间窗组合多源证据，不做特征级融合、定位融合或情感推断。每条规则列出所需证据与输出话术；缺失/冲突证据进入待确认，不补造事实。",
+  "rules": [
+    {
+      "id": "R1-motion-vs-location",
+      "when": {"imu": ["ok"], "location": ["not_attempted"]},
+      "known": "加速度计显示设备当前有有效运动观测",
+      "unknown": "本板无 GNSS 硬件，无法给出当前位置",
+      "ask": null,
+      "action": "回答运动状态时明确说明位置未知，不提供任何坐标"
+    },
+    {
+      "id": "R2-stale-data",
+      "when": {"any": ["stale"]},
+      "known": "存在历史观测，但已超出新鲜度窗口",
+      "unknown": "当前实际状态未确认",
+      "ask": "要请求设备重新采集一次吗？",
+      "action": "展示旧值必须附带原观测时间并标注陈旧；不得包装为当前状态"
+    },
+    {
+      "id": "R3-camera-unusable",
+      "when": {"camera": ["failed"]},
+      "known": "推屏失败计数非零，取景链路可能异常",
+      "unknown": "摄像头传感器本身是否损坏未确认",
+      "ask": "要拍一张照片检查画面吗？",
+      "action": "区分取景故障与整机故障；遮挡不等于危险"
+    },
+    {
+      "id": "R4-network-online-data-stale",
+      "when": {"network": ["ok"], "imu": ["stale"]},
+      "known": "设备最近仍与服务器通信",
+      "unknown": "传感数据为何未更新（可能暂停入库或上传受阻）",
+      "ask": "网络在线但数据未更新，要检查周期入库是否被暂停吗？",
+      "action": "网络在线≠数据新鲜，两个来源分别陈述"
+    },
+    {
+      "id": "R5-all-fresh",
+      "when": {"imu": ["ok"], "temperature": ["ok"], "network": ["ok"]},
+      "known": "运动、温度与网络接触均在新鲜度窗口内",
+      "unknown": null,
+      "ask": null,
+      "action": "可直接回答当前状态，附各来源观测时间"
+    }
+  ]
+}

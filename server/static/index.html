@@ -16,6 +16,12 @@ body{margin:0;background:#101723;color:#eaf0fb;font:15px system-ui,sans-serif}ma
     <div>温度（°C）</div><canvas id="liveTemperature"></canvas><div>加速度（g）：X / Y / Z</div><canvas id="liveAccel"></canvas>
   </section>
   <section>
+    <h2>设备状态（观测 ≠ 当前状态）</h2>
+    <p class="hint">每个来源独立显示：ok＝新鲜有效，stale＝数据陈旧（仅表示未更新，不代表故障），failed＝该来源报告失败，not_attempted＝从未尝试或无此硬件。年龄按观测时间计算；time_quality=relative 表示设备墙钟未同步，只有相对顺序可信。</p>
+    <div id="deviceState" class="cards"><div class="empty">选择设备后显示各来源状态</div></div>
+    <div id="contextBox" class="hint" style="margin-top:10px"></div>
+  </section>
+  <section>
     <h2>历史数据</h2>
     <p class="hint">“刷新已存数据”只读取 SQLite 历史记录，不会向设备发送请求，也不会拍照；可靠的 5 秒 Flash 队列仍按原来的方式保存和补传。</p>
     <div class="toolbar"><label>开始 <input id="start" type="datetime-local"></label><label>结束 <input id="end" type="datetime-local"></label><button id="refresh">刷新已存数据</button><a id="export" href="#">导出 CSV</a><span id="status"></span></div>
@@ -32,6 +38,26 @@ body{margin:0;background:#101723;color:#eaf0fb;font:15px system-ui,sans-serif}ma
     <h2>板载求助与测试事件</h2>
     <p class="hint">开发板按键产生的记录只会在服务器事务保存后显示“服务器已接收”。在此处填写回应或取消后，只有开发板轮询并回执，才会显示“开发板已确认”。</p>
     <table><thead><tr><th>事件 ID / 类型</th><th>设备</th><th>板端发生 / 服务器接收</th><th>状态</th><th>回应</th><th>开发板确认</th><th>操作</th></tr></thead><tbody id="events"></tbody></table>
+  </section>
+  <section>
+    <h2>自然语言助手（文字 / 语音）</h2>
+    <p class="hint">“查看最近数据”只读已存记录；“重新采集一次/拍一张照片”创建真实设备任务并等待完成证据。语音为按键式半双工，识别与播报运行在<b>本浏览器</b>（Web Speech API，近端），任务与模型调用在服务器。取消后迟到的回答不会再播报。</p>
+    <div class="toolbar">
+      <input id="chatInput" style="flex:1;min-width:260px" placeholder="例如：查看 s3eye-001 最近温度 / 重新采集一次" maxlength="2000">
+      <button class="primary" id="chatSend">发送</button>
+      <button id="micBtn" title="点击开始录音，再点击结束">🎤 按住说话</button>
+      <button class="warn" id="stopBtn">⏹ 停止/取消</button>
+      <span id="voiceStatus">语音空闲</span>
+    </div>
+    <div id="chatLog" style="max-height:300px;overflow:auto;line-height:1.7;font-size:14px"></div>
+    <div class="toolbar"><button id="exportTiming">导出交互计时日志</button><span class="hint" id="timingHint">记录：输入结束→首次反馈 / →完成 / 取消→停止播报（同一浏览器时钟）</span></div>
+  </section>
+  <section>
+    <h2>视觉结果与主动询问</h2>
+    <p class="hint">画面可用性/遮挡为保底判断；score 是模型原始置信度（未经校准），不代表现实正确率。低分/未知会拒识并询问是否重拍；同一设备有冷却时间，你的选择会被记住且可恢复默认。</p>
+    <div class="toolbar"><label><input type="checkbox" id="promptsEnabled" checked> 允许主动询问</label><button id="prefsReset">恢复默认偏好</button><span class="hint" id="prefStatus"></span></div>
+    <div id="promptBar"></div>
+    <table><thead><tr><th>照片 / 请求</th><th>判断</th><th>分数(原始)</th><th>说明</th><th>人工纠正</th><th>提供者</th></tr></thead><tbody id="vision"></tbody></table>
   </section>
   <section>
     <h2>照片画廊</h2>
@@ -81,6 +107,22 @@ async function devices(){
 }
 async function tasks(){const data=await fetch('/api/v1/capture-tasks').then(r=>r.json());$('tasks').innerHTML=data.tasks.map(t=>{const result=t.photo_id?`<a href="/api/v1/photos/${t.photo_id}/image" target="_blank">照片 #${t.photo_id}</a>`:t.telemetry_id?`#${t.telemetry_id}`:'—';return `<tr><td title="${t.request_id}">${t.request_id.slice(0,8)}…</td><td>${t.task_type==='capture_photo'?'远程拍照':'传感器快照'}</td><td>${t.device_id}</td><td><span class="pill ${t.status}">${t.status}</span></td><td>${fmt(t.created_at_ms)} / ${fmt(t.received_at_ms)} / ${fmt(t.completed_at_ms)}</td><td>${result}</td><td>${t.error||t.sensor_sources}</td></tr>`}).join('')||'<tr><td colspan="7">尚未创建任务</td></tr>'}
 const eventType=t=>t==='help_request'?'教学求助':'测试消息';
+const stateLabel={ok:'有效',stale:'陈旧·未更新',failed:'来源失败',not_attempted:'未尝试/无硬件'};
+const stateClass={ok:'completed',stale:'submitted',failed:'failed',not_attempted:''};
+const sourceLabel={imu:'加速度计',temperature:'芯片温度',network:'网络接触',camera:'摄像头取景',photo:'远程照片',location:'定位'};
+const fmtAge=ms=>ms==null?'—':ms<60000?(ms/1000).toFixed(0)+' 秒':ms<3600000?(ms/60000).toFixed(1)+' 分钟':(ms/3600000).toFixed(1)+' 小时';
+async function deviceState(){const device=$('device').value;if(!device)return;
+  try{const s=await fetch('/api/v1/device-state?device_id='+encodeURIComponent(device)).then(r=>r.json());
+    $('deviceState').innerHTML=Object.entries(s.sources).map(([k,v])=>`<div class="card"><div class="label">${sourceLabel[k]||k}</div><div class="value" style="font-size:15px"><span class="pill ${stateClass[v.state]||''}">${stateLabel[v.state]||v.state}</span></div><div class="hint">年龄：${fmtAge(v.age_ms)}${v.time_quality?'<br>时间质量：'+esc(v.time_quality):''}${v.detail?'<br>'+esc(v.detail):''}</div></div>`).join('');
+  }catch(error){$('deviceState').innerHTML='<div class="empty">状态读取失败：'+esc(error.message)+'</div>'}
+  try{const c=await fetch('/api/v1/context?device_id='+encodeURIComponent(device)).then(r=>r.json());
+    const d=c.layer3_decision;
+    $('contextBox').innerHTML='<b>交互上下文</b>（规则版本 '+esc(c.rules_version)+'）<br>'
+      +'已知事实：'+(d.known_facts.map(f=>esc(f.fact)).join('；')||'—')+'<br>'
+      +'待确认：'+(d.to_confirm.map(f=>esc(f.item)).join('；')||'无')+'<br>'
+      +(d.questions.length?'追问：'+d.questions.map(q=>esc(q.question)).join('；')+'<br>':'')
+      +(d.conflicts.length?'⚠ 冲突：'+d.conflicts.map(x=>esc(x.detail)).join('；'):'');
+  }catch(e){}}
 const eventStatus=e=>e.status==='received'?'服务器已接收':e.status==='responded'?'查看者已回应':'已取消';
 async function respondEvent(id){const input=document.querySelector(`[data-event-reply="${id}"]`),r=await fetch('/api/v1/device-events/'+encodeURIComponent(id)+'/respond',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:input?.value||''})});if(!r.ok)alert('回应失败：'+(await r.text()));events()}
 async function cancelEvent(id){const r=await fetch('/api/v1/device-events/'+encodeURIComponent(id)+'/cancel',{method:'PUT'});if(!r.ok)alert('取消失败：'+(await r.text()));events()}
@@ -89,7 +131,133 @@ async function photos(){const device=$('device').value,q=device?'?device_id='+en
 async function state(){const s=await fetch('/api/v1/control/periodic-ingestion').then(r=>r.json());$('toggle').textContent=s.paused?'恢复周期遥测入库':'暂停周期遥测入库';$('toggle').dataset.paused=s.paused}
 async function createTask(taskType){const r=await fetch('/api/v1/capture-tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_id:$('device').value,task_type:taskType})}),t=await r.json();$('taskStatus').textContent=`已提交 ${taskType==='capture_photo'?'拍照':'快照'}任务 ${t.request_id}`;tasks()}
 $('capture').onclick=()=>createTask('capture_full_snapshot');$('photo').onclick=()=>createTask('capture_photo');$('toggle').onclick=async()=>{const paused=$('toggle').dataset.paused!=='true';await fetch('/api/v1/control/periodic-ingestion',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({paused})});state()};$('refresh').onclick=load;
-$('device').onchange=()=>{liveSamples=[];live();load();photos();events()};
-devices().then(()=>Promise.all([live(),load(),tasks(),state(),photos(),events()]));
-setInterval(live,1000);setInterval(()=>{tasks();photos();events()},2000);
+$('device').onchange=()=>{liveSamples=[];live();load();photos();events();deviceState()};
+// ---------- Week 4-6: assistant chat + push-to-talk voice ----------
+let chatSession=null, activeReply=null, recording=false, recognition=null;
+const timingLog=[];   // {event, at_ms(performance.now), detail}
+function mark(event,detail){timingLog.push({event,at:performance.now(),wall:Date.now(),detail});}
+function chatLine(who,text,cls){const div=document.createElement('div');div.innerHTML='<b>'+who+'：</b>'+esc(text);if(cls)div.style.color=cls;$('chatLog').appendChild(div);$('chatLog').scrollTop=$('chatLog').scrollHeight;return div;}
+function speak(text,replyId){
+  if(!('speechSynthesis' in window))return;
+  const u=new SpeechSynthesisUtterance(text);u.lang='zh-CN';
+  u.onstart=()=>{if(activeReply!==replyId){speechSynthesis.cancel();return;}mark('tts_start',{replyId});$('voiceStatus').textContent='播报中…';};
+  u.onend=()=>{mark('tts_end',{replyId});if(activeReply===replyId)$('voiceStatus').textContent='语音空闲';};
+  speechSynthesis.speak(u);
+}
+async function sendChat(text,viaVoice){
+  if(!text.trim())return;
+  mark('input_end',{text,channel:viaVoice?'voice':'text'});
+  chatLine(viaVoice?'我🎤':'我',text);
+  $('voiceStatus').textContent='任务执行中…';
+  const pending=chatLine('助手','（等待回复…）','#9bb0ce');
+  try{
+    const r=await fetch('/api/v1/assistant/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:chatSession,text})});
+    const d=await r.json();
+    if(!r.ok)throw new Error(d.detail||('HTTP '+r.status));
+    mark('first_feedback',{replyId:d.reply_id,status:d.status});
+    chatSession=d.session_id;
+    // Week 6: a reply that was cancelled while in flight is discarded, never spoken.
+    if(activeReply===null&&d.status==='cancelled'){pending.innerHTML='<b>助手：</b><i>（该回答已被取消，不播报）</i>';return;}
+    if(d._cancelledByUser){pending.remove();return;}
+    pending.innerHTML='<b>助手：</b>'+esc(d.reply)+(d.mock_notice?'<br><i style="color:#d29922">'+esc(d.mock_notice)+'</i>':'');
+    if(d.tool_trace?.length)pending.innerHTML+='<br><span class="hint">工具：'+esc(JSON.stringify(d.tool_trace))+'</span>';
+    mark('complete',{replyId:d.reply_id});
+    $('voiceStatus').textContent='语音空闲';
+    if(viaVoice&&activeReply===d.reply_id)speak(d.reply,d.reply_id);
+    tasks();load();deviceState();photos();
+  }catch(e){
+    mark('error',{message:e.message});
+    pending.innerHTML='<b>助手：</b><span style="color:#f85149">请求失败：'+esc(e.message)+'</span>';
+    $('voiceStatus').textContent='语音空闲';
+  }
+}
+$('chatSend').onclick=()=>{activeReply='text-'+Date.now();sendChat($('chatInput').value,false);$('chatInput').value='';};
+$('chatInput').onkeydown=e=>{if(e.key==='Enter')$('chatSend').click();};
+$('stopBtn').onclick=async()=>{
+  mark('cancel_pressed',{});
+  if(recording&&recognition){recognition.stop();recording=false;$('micBtn').textContent='🎤 按住说话';}
+  const wasSpeaking=speechSynthesis.speaking;
+  speechSynthesis.cancel();
+  if(wasSpeaking)mark('tts_stopped',{});
+  if(chatSession){try{await fetch('/api/v1/assistant/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session_id:chatSession,reply_id:activeReply})});}catch(e){}}
+  activeReply=null;
+  $('voiceStatus').textContent='已停止/取消，回到空闲';
+  chatLine('系统','已取消当前任务；迟到的回答将被丢弃。','#d29922');
+};
+(function initVoice(){
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR){$('micBtn').disabled=true;$('voiceStatus').textContent='本浏览器不支持语音识别，文字入口可用';return;}
+  recognition=new SR();recognition.lang='zh-CN';recognition.interimResults=true;recognition.continuous=false;
+  let finalText='';
+  recognition.onstart=()=>{mark('record_start',{});$('voiceStatus').textContent='录音中…再次点击结束';};
+  recognition.onresult=e=>{let interim='';finalText='';for(const r of e.results){if(r.isFinal)finalText+=r[0].transcript;else interim+=r[0].transcript;}$('voiceStatus').textContent='识别：'+(finalText||interim);};
+  recognition.onerror=e=>{mark('asr_error',{error:e.error});$('voiceStatus').textContent='识别失败：'+e.error+'（文字入口仍可用）';recording=false;$('micBtn').textContent='🎤 按住说话';};
+  recognition.onend=()=>{mark('record_end',{text:finalText});recording=false;$('micBtn').textContent='🎤 按住说话';
+    if(finalText.trim()){activeReply='voice-'+Date.now();sendChat(finalText,true);}
+    else $('voiceStatus').textContent='未识别到内容，请重试或用文字';};
+  $('micBtn').onclick=()=>{if(recording){recognition.stop();}else{finalText='';speechSynthesis.cancel();try{recognition.start();recording=true;$('micBtn').textContent='⏺ 结束录音';}catch(e){$('voiceStatus').textContent='无法开始录音：'+e.message;}}};
+})();
+$('exportTiming').onclick=()=>{
+  const blob=new Blob([JSON.stringify({exported_at:new Date().toISOString(),session:chatSession,events:timingLog},null,2)],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='interaction-timing-'+Date.now()+'.json';a.click();
+};
+// ---------- Week 8-9-12: vision results, prompts, preferences ----------
+const visionLabel={clear:'画面可用',occluded:'疑似遮挡',dark:'过暗',blurred:'模糊',unknown:'无法判断'};
+async function vision(){
+  const device=$('device').value,q=device?'?device_id='+encodeURIComponent(device):'';
+  try{
+    const data=await fetch('/api/v1/vision-results'+q).then(r=>r.json());
+    $('vision').innerHTML=data.results.map(v=>{
+      const verdict=v.status!=='ok'?'<span class="pill failed">分析服务不可用</span>':
+        v.rejected?'<span class="pill submitted">拒识·无法确定</span>':
+        v.usable?'<span class="pill completed">'+(visionLabel[v.label]||v.label)+'</span>':
+        '<span class="pill failed">'+(visionLabel[v.label]||v.label)+'</span>';
+      const corr=v.correction?'<br><i>已纠正为：'+(visionLabel[v.correction.corrected_label]||v.correction.corrected_label)+'</i>':'';
+      const fix=v.status==='ok'?`<select data-fix-label="${v.id}"><option value="clear">画面可用</option><option value="occluded">遮挡</option><option value="dark">过暗</option><option value="blurred">模糊</option><option value="unknown">无法判断</option></select><button data-fix="${v.id}">纠正</button>`:'—';
+      return `<tr><td>#${v.photo_id}<br>${esc(v.request_id.slice(0,8))}…</td><td>${verdict}${corr}</td><td>${v.score.toFixed(2)}<br><span class="hint">${esc(v.score_type||'model_raw')}</span></td><td>${esc(v.reason||v.error||'—')}<br><a href="/api/v1/photos/${v.photo_id}/image" target="_blank">查看输入照片</a> · <button data-reanalyse="${v.photo_id}">重新分析</button></td><td>${fix}</td><td>${esc(v.provider)}<br>${esc(v.model_version)}</td></tr>`;
+    }).join('')||'<tr><td colspan="6">尚无视觉分析结果（先远程拍照）</td></tr>';
+    document.querySelectorAll('[data-fix]').forEach(b=>b.onclick=async()=>{
+      const id=b.dataset.fix,label=document.querySelector(`[data-fix-label="${id}"]`).value;
+      const r=await fetch('/api/v1/vision-results/'+id+'/correct',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label,usable:label==='clear',note:'网页人工纠正'})});
+      if(!r.ok)alert('纠正失败：'+await r.text());vision();
+    });
+    document.querySelectorAll('[data-reanalyse]').forEach(b=>b.onclick=async()=>{
+      await fetch('/api/v1/vision-results/'+b.dataset.reanalyse+'/analyse',{method:'POST'});vision();prompts();
+    });
+  }catch(e){$('vision').innerHTML='<tr><td colspan="6">读取失败：'+esc(e.message)+'</td></tr>'}
+}
+async function prompts(){
+  const device=$('device').value;if(!device)return;
+  try{
+    const data=await fetch('/api/v1/prompts?device_id='+encodeURIComponent(device)).then(r=>r.json());
+    const pending=data.prompts.filter(p=>p.status==='pending');
+    $('promptBar').innerHTML=pending.map(p=>`<div class="warnbar on" style="display:block">🔔 ${esc(p.message)} <span class="hint">${fmt(p.created_at_ms)}</span><div class="event-action" style="margin-top:6px"><button data-act="confirm_retake" data-prompt="${p.prompt_id}">重拍一张</button><button data-act="ignore" data-prompt="${p.prompt_id}">忽略</button><button data-act="later" data-prompt="${p.prompt_id}">稍后</button><button class="warn" data-act="disable_prompts" data-prompt="${p.prompt_id}">不再提醒</button></div></div>`).join('');
+    document.querySelectorAll('[data-prompt]').forEach(b=>b.onclick=async()=>{
+      const r=await fetch('/api/v1/prompts/'+b.dataset.prompt+'/act',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:b.dataset.act})});
+      if(!r.ok)alert('操作失败：'+await r.text());
+      prompts();prefs();tasks();
+      if(b.dataset.act==='confirm_retake'&&'speechSynthesis' in window){const u=new SpeechSynthesisUtterance('已创建重拍任务');u.lang='zh-CN';speechSynthesis.speak(u);}
+    });
+  }catch(e){}
+}
+async function prefs(){
+  const device=$('device').value;if(!device)return;
+  try{
+    const d=await fetch('/api/v1/preferences?device_id='+encodeURIComponent(device)).then(r=>r.json());
+    $('promptsEnabled').checked=d.preferences.proactive_prompts_enabled==='1';
+    $('prefStatus').textContent='冷却 '+d.preferences.prompt_cooldown_ms+' ms · 最新配置版本 '+(d.history[0]?.version??'默认');
+  }catch(e){}
+}
+$('promptsEnabled').onchange=async()=>{
+  const device=$('device').value;if(!device)return;
+  await fetch('/api/v1/preferences',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_id:device,key:'proactive_prompts_enabled',value:$('promptsEnabled').checked?'1':'0'})});
+  prefs();
+};
+$('prefsReset').onclick=async()=>{
+  const device=$('device').value;if(!device)return;
+  await fetch('/api/v1/preferences/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_id:device})});
+  prefs();
+};
+devices().then(()=>Promise.all([live(),load(),tasks(),state(),photos(),events(),deviceState(),vision(),prompts(),prefs()]));
+setInterval(live,1000);setInterval(()=>{tasks();photos();events();deviceState();vision();prompts()},2000);
 </script>

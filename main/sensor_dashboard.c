@@ -178,7 +178,12 @@ typedef struct __attribute__((packed)) {
     float accel_mag_g;
     uint32_t accel_range_g;
     uint8_t accel_id;
-    uint8_t reserved1[3];
+    /* 0 = relative clock only (SNTP not yet synced), 1 = plausible Unix wall
+     * clock.  Carved out of reserved1 so the CRC layout and every existing
+     * field offset stay identical; records written by an earlier build read
+     * back as 0, which correctly describes their pre-SNTP timestamps. */
+    uint8_t time_quality;
+    uint8_t reserved1[2];
     uint32_t uptime_s;
     uint32_t cpu_mhz;
     int32_t rssi;
@@ -201,6 +206,7 @@ typedef struct {
     bool accel_ok;
     float accel_x_g, accel_y_g, accel_z_g, accel_mag_g;
     uint8_t accel_id;
+    uint8_t time_quality;   /* 0 = relative (pre-SNTP), 1 = synced wall clock */
     uint32_t uptime_s, cpu_mhz;
     int32_t rssi;
     int64_t captured_at_ms;
@@ -232,6 +238,33 @@ static telemetry_snapshot_t s_task_result_sample;
 static char s_photo_task_id[37];
 static bool s_photo_upload_pending;
 static int64_t s_photo_captured_at_ms;
+
+/* Week 15: a control command carries its own expiry.  A task that arrives (or
+ * re-arrives after a reboot) past expires_at_ms must not execute again; the
+ * device reports an explicit failure instead of silently reviving it. */
+static int64_t s_active_task_expires_at_ms;
+static int64_t tlm_now_ms(void);   /* defined with the telemetry queue below */
+
+/* Returns true when the task may still run.  Without a synced wall clock we
+ * cannot compare against the server's Unix deadline, so the task is allowed
+ * and the limitation is logged - never silently treated as unexpired proof. */
+static bool task_deadline_allows(int64_t expires_at_ms)
+{
+    if (expires_at_ms <= 0) return true;   /* older server without the field */
+    int64_t now = tlm_now_ms();
+    if (now == 0) {
+        ESP_LOGW(TAG, "task expiry check skipped: no synced wall clock");
+        return true;
+    }
+    return now < expires_at_ms;
+}
+
+static int64_t task_parse_expiry(const char *response)
+{
+    const char *marker = strstr(response, "\"expires_at_ms\":");
+    if (!marker) return 0;
+    return strtoll(marker + strlen("\"expires_at_ms\":"), NULL, 10);
+}
 
 /* These fields describe an operation initiated from the board's own web
  * dashboard. The server remains the source of truth for ACK, completion and
@@ -1116,6 +1149,7 @@ static bool tlm_enqueue(const telemetry_snapshot_t *sample)
         .accel_x_g = sample->accel_x_g, .accel_y_g = sample->accel_y_g,
         .accel_z_g = sample->accel_z_g, .accel_mag_g = sample->accel_mag_g,
         .accel_range_g = 4, .accel_id = sample->accel_id,
+        .time_quality = sample->time_quality,
         .uptime_s = sample->uptime_s, .cpu_mhz = sample->cpu_mhz, .rssi = sample->rssi,
         .lcd_frames = sample->lcd_frames, .lcd_fps = sample->lcd_fps,
         .lcd_err = sample->lcd_err,
@@ -1232,13 +1266,14 @@ static bool tlm_post_batch(const telemetry_record_t *records, size_t count)
             ",\"heap_psram\":%" PRIu32 ",\"fps\":%.2f,\"jpeg\":%" PRIu32
             ",\"accel_ok\":%s,\"accel_x_g\":%.4f,\"accel_y_g\":%.4f,\"accel_z_g\":%.4f"
             ",\"accel_mag_g\":%.4f,\"accel_range_g\":%" PRIu32 ",\"accel_id\":\"0x%02X\""
-            ",\"accel_chip\":\"%s\",\"uptime_s\":%" PRIu32 ",\"cpu_mhz\":%" PRIu32 ",\"rssi\":%" PRId32
+            ",\"accel_chip\":\"%s\",\"time_quality\":\"%s\",\"uptime_s\":%" PRIu32 ",\"cpu_mhz\":%" PRIu32 ",\"rssi\":%" PRId32
             ",\"lcd_frames\":%" PRIu32 ",\"lcd_fps\":%.2f,\"lcd_err\":%" PRIu32
             ",\"ip\":\"%s\"}",
             i ? "," : "", r->boot_id, r->sequence, r->captured_at_ms, r->temp_c,
             r->heap_int, r->heap_psram, r->fps, r->jpeg, r->accel_ok ? "true" : "false",
             r->accel_x_g, r->accel_y_g, r->accel_z_g, r->accel_mag_g, r->accel_range_g,
-            r->accel_id, qma_chip_name(r->accel_id), r->uptime_s, r->cpu_mhz, r->rssi,
+            r->accel_id, qma_chip_name(r->accel_id), r->time_quality ? "sntp" : "relative",
+            r->uptime_s, r->cpu_mhz, r->rssi,
             r->lcd_frames, r->lcd_fps, r->lcd_err, r->ip);
         if (written < 0 || (size_t)written >= 12288 - used) {
             free(body);
@@ -1277,14 +1312,16 @@ static bool tlm_post_live_snapshot(const telemetry_snapshot_t *sample)
         ",\"fps\":%.2f,\"jpeg\":%" PRIu32 ",\"accel_ok\":%s,\"accel_x_g\":%.4f"
         ",\"accel_y_g\":%.4f,\"accel_z_g\":%.4f,\"accel_mag_g\":%.4f"
         ",\"accel_range_g\":4,\"accel_id\":\"0x%02X\",\"accel_chip\":\"%s\""
-        ",\"uptime_s\":%" PRIu32 ",\"cpu_mhz\":%" PRIu32 ",\"rssi\":%" PRId32
+        ",\"time_quality\":\"%s\",\"uptime_s\":%" PRIu32 ",\"cpu_mhz\":%" PRIu32 ",\"rssi\":%" PRId32
         ",\"lcd_frames\":%" PRIu32 ",\"lcd_fps\":%.2f,\"lcd_err\":%" PRIu32
         ",\"ip\":\"%s\"}]}",
         CONFIG_SENSOR_DASH_DEVICE_ID, s_boot_id, ++s_live_sequence,
         sample->captured_at_ms, sample->temp_c, sample->heap_int, sample->heap_psram,
         sample->fps, sample->jpeg, sample->accel_ok ? "true" : "false",
         sample->accel_x_g, sample->accel_y_g, sample->accel_z_g, sample->accel_mag_g,
-        sample->accel_id, qma_chip_name(sample->accel_id), sample->uptime_s,
+        sample->accel_id, qma_chip_name(sample->accel_id),
+        sample->time_quality ? "sntp" : "relative",
+        sample->uptime_s,
         sample->cpu_mhz, sample->rssi, sample->lcd_frames, sample->lcd_fps,
         sample->lcd_err, sample->ip);
     if (written < 0 || (size_t)written >= sizeof(body)) return false;
@@ -1858,12 +1895,13 @@ static bool task_post_result(const char *request_id, const telemetry_snapshot_t 
         ",\"fps\":%.2f,\"jpeg\":%" PRIu32 ",\"accel_ok\":%s,\"accel_x_g\":%.4f"
         ",\"accel_y_g\":%.4f,\"accel_z_g\":%.4f,\"accel_mag_g\":%.4f"
         ",\"accel_range_g\":4,\"accel_id\":\"0x%02X\",\"accel_chip\":\"%s\""
-        ",\"uptime_s\":%" PRIu32 ",\"cpu_mhz\":%" PRIu32 ",\"rssi\":%" PRId32
+        ",\"time_quality\":\"%s\",\"uptime_s\":%" PRIu32 ",\"cpu_mhz\":%" PRIu32 ",\"rssi\":%" PRId32
         ",\"ip\":\"%s\",\"lcd_frames\":%" PRIu32 ",\"lcd_fps\":%.2f,\"lcd_err\":%" PRIu32 "}}",
         CONFIG_SENSOR_DASH_DEVICE_ID, s_boot_id, sequence, s->captured_at_ms, s->temp_c,
         s->heap_int, s->heap_psram, s->fps, s->jpeg, s->accel_ok ? "true" : "false",
         s->accel_x_g, s->accel_y_g, s->accel_z_g, s->accel_mag_g, s->accel_id,
-        qma_chip_name(s->accel_id), s->uptime_s, s->cpu_mhz, s->rssi, s->ip,
+        qma_chip_name(s->accel_id), s->time_quality ? "sntp" : "relative",
+        s->uptime_s, s->cpu_mhz, s->rssi, s->ip,
         s->lcd_frames, s->lcd_fps, s->lcd_err);
     bool ok = written > 0 && written < 4096 && task_http_request(url, HTTP_METHOD_POST, body, NULL, 0);
     free(body);
@@ -2028,6 +2066,15 @@ static void capture_task_poll_task(void *arg)
         }
         strncpy(s_active_task_id, marker + 14, sizeof(s_active_task_id) - 1);
         s_active_task_id[sizeof(s_active_task_id) - 1] = '\0';
+        s_active_task_expires_at_ms = task_parse_expiry(response);
+        if (!task_deadline_allows(s_active_task_expires_at_ms)) {
+            ESP_LOGW(TAG, "capture-task %.8s arrived expired; refusing to execute", s_active_task_id);
+            if (task_post_failure(s_active_task_id, "task expired on device")) {
+                panel_photo_state_set_if_matches(s_active_task_id, "failed", "task expired on device");
+                s_active_task_id[0] = '\0';
+            }
+            continue;
+        }
         if (!task_post_ack(s_active_task_id)) {
             ESP_LOGW(TAG, "capture-task ACK failed for %.8s", s_active_task_id);
             continue;
@@ -2040,6 +2087,14 @@ static void capture_task_poll_task(void *arg)
              * captured after the server acknowledged the command, not a cached
              * picture from before the request. */
             vTaskDelay(pdMS_TO_TICKS(CONFIG_SENSOR_DASH_INTERVAL_MS + 100));
+            if (!task_deadline_allows(s_active_task_expires_at_ms)) {
+                ESP_LOGW(TAG, "capture-photo %.8s expired before capture", s_active_task_id);
+                if (task_post_failure(s_active_task_id, "task expired on device")) {
+                    panel_photo_state_set_if_matches(s_active_task_id, "failed", "task expired on device");
+                    s_active_task_id[0] = '\0';
+                }
+                continue;
+            }
             if (!camera_copy_latest_to_bmp(s_photo_bmp)) {
                 ESP_LOGW(TAG, "capture-photo camera frame unavailable for %.8s", s_active_task_id);
                 if (task_post_failure(s_active_task_id, "camera frame unavailable")) {
@@ -2069,6 +2124,13 @@ static void capture_task_poll_task(void *arg)
          * interval after the receipt guarantees this task returns a new source
          * read, rather than a snapshot that pre-dates its request_id. */
         vTaskDelay(pdMS_TO_TICKS(CONFIG_SENSOR_DASH_INTERVAL_MS + 100));
+        if (!task_deadline_allows(s_active_task_expires_at_ms)) {
+            ESP_LOGW(TAG, "capture-task %.8s expired before snapshot", s_active_task_id);
+            if (task_post_failure(s_active_task_id, "task expired on device")) {
+                s_active_task_id[0] = '\0';
+            }
+            continue;
+        }
         xSemaphoreTake(s_tlm_lock, portMAX_DELAY);
         s_task_result_sample = s_latest_sample;
         xSemaphoreGive(s_tlm_lock);
@@ -2570,11 +2632,13 @@ void app_main(void)
             .accel_ok = accel_ok,
             .accel_x_g = accel_x_g, .accel_y_g = accel_y_g, .accel_z_g = accel_z_g,
             .accel_mag_g = accel_mag_g, .accel_id = s_qma_id,
+            .time_quality = 0,   /* set below together with captured_at_ms */
             .uptime_s = (uint32_t)(esp_timer_get_time() / 1000000ULL),
             .cpu_mhz = (uint32_t)(esp_clk_cpu_freq() / 1000000UL),
             .rssi = s_rssi, .captured_at_ms = tlm_now_ms(),
             .lcd_frames = lcd_total, .lcd_fps = lcd_fps, .lcd_err = s_lcd_errors,
         };
+        sample.time_quality = sample.captured_at_ms > 0 ? 1 : 0;
         strncpy(sample.ip, s_ip, sizeof(sample.ip) - 1);
         xSemaphoreTake(s_tlm_lock, portMAX_DELAY);
         s_latest_sample = sample;

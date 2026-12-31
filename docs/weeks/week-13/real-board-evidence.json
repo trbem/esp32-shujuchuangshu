@@ -1,0 +1,409 @@
+{
+  "ran_at": "2026-12-31 09:50:33",
+  "device_state": {
+    "device_id": "s3eye-001",
+    "generated_at_ms": 1798699833914,
+    "known_device": true,
+    "live_received_at_ms": 1798699832557,
+    "sources": {
+      "imu": {
+        "state": "ok",
+        "age_ms": 2670,
+        "observed_at_ms": 1798699831244,
+        "received_at_ms": 1798699833832,
+        "time_quality": "sntp",
+        "detail": null,
+        "value": {
+          "x_g": 0.0654,
+          "y_g": 0.1611,
+          "z_g": 1.0312
+        }
+      },
+      "temperature": {
+        "state": "ok",
+        "age_ms": 2670,
+        "observed_at_ms": 1798699831244,
+        "received_at_ms": 1798699833832,
+        "time_quality": "sntp",
+        "value": {
+          "temp_c": 38.6
+        }
+      },
+      "network": {
+        "state": "ok",
+        "age_ms": 83,
+        "observed_at_ms": null,
+        "received_at_ms": 1798699833831,
+        "time_quality": "server_clock",
+        "detail": "由服务器最近收到该设备任意消息的时间推得，非独立网络传感器",
+        "value": {
+          "rssi": -33,
+          "ip": "10.1.41.165"
+        }
+      },
+      "camera": {
+        "state": "ok",
+        "age_ms": 2670,
+        "observed_at_ms": 1798699831244,
+        "received_at_ms": 1798699833832,
+        "time_quality": "sntp",
+        "detail": null,
+        "value": {
+          "fps": 24.06,
+          "lcd_fps": 26.06
+        }
+      },
+      "photo": {
+        "state": "ok",
+        "age_ms": 108147,
+        "observed_at_ms": 1798699725767,
+        "received_at_ms": 1798699728087,
+        "time_quality": "sntp",
+        "detail": "最近一次远程拍照；历史照片不冒充当前画面",
+        "value": {
+          "photo_id": 3,
+          "request_id": "9070a5d6-4f1f-4484-8d7f-e29714877b49"
+        }
+      },
+      "location": {
+        "state": "not_attempted",
+        "age_ms": null,
+        "observed_at_ms": null,
+        "received_at_ms": null,
+        "time_quality": null,
+        "detail": "本开发板无 GNSS 硬件，从未尝试定位；不提供任何坐标",
+        "value": null
+      }
+    }
+  },
+  "context": {
+    "device_id": "s3eye-001",
+    "generated_at_ms": 1798699833933,
+    "rules_version": "1.0.0",
+    "freshness_window_ms": 30000,
+    "layer1_observations": [
+      {
+        "record_id": 47,
+        "device_id": "s3eye-001",
+        "source": "periodic",
+        "request_id": null,
+        "captured_at_ms": 1798699831244,
+        "received_at_ms": 1798699833832,
+        "time_quality": "sntp",
+        "units": {
+          "temp_c": "°C",
+          "accel_*_g": "g",
+          "rssi": "dBm"
+        }
+      }
+    ],
+    "layer2_derived_state": {
+      "imu": {
+        "state": "ok",
+        "age_ms": 2688,
+        "observed_at_ms": 1798699831244,
+        "received_at_ms": 1798699833832,
+        "time_quality": "sntp",
+        "detail": null,
+        "value": {
+          "x_g": 0.0654,
+          "y_g": 0.1611,
+          "z_g": 1.0312
+        }
+      },
+      "temperature": {
+        "state": "ok",
+        "age_ms": 2688,
+        "observed_at_ms": 1798699831244,
+        "received_at_ms": 1798699833832,
+        "time_quality": "sntp",
+        "value": {
+          "temp_c": 38.6
+        }
+      },
+      "network": {
+        "state": "ok",
+        "age_ms": 101,
+        "observed_at_ms": null,
+        "received_at_ms": 1798699833831,
+        "time_quality": "server_clock",
+        "detail": "由服务器最近收到该设备任意消息的时间推得，非独立网络传感器",
+        "value": {
+          "rssi": -33,
+          "ip": "10.1.41.165"
+        }
+      },
+      "camera": {
+        "state": "ok",
+        "age_ms": 2688,
+        "observed_at_ms": 1798699831244,
+        "received_at_ms": 1798699833832,
+        "time_quality": "sntp",
+        "detail": null,
+        "value": {
+          "fps": 24.06,
+          "lcd_fps": 26.06
+        }
+      },
+      "photo": {
+        "state": "ok",
+        "age_ms": 108165,
+        "observed_at_ms": 1798699725767,
+        "received_at_ms": 1798699728087,
+        "time_quality": "sntp",
+        "detail": "最近一次远程拍照；历史照片不冒充当前画面",
+        "value": {
+          "photo_id": 3,
+          "request_id": "9070a5d6-4f1f-4484-8d7f-e29714877b49"
+        }
+      },
+      "location": {
+        "state": "not_attempted",
+        "age_ms": null,
+        "observed_at_ms": null,
+        "received_at_ms": null,
+        "time_quality": null,
+        "detail": "本开发板无 GNSS 硬件，从未尝试定位；不提供任何坐标",
+        "value": null
+      }
+    },
+    "layer3_decision": {
+      "matched_rules": [
+        "R1-motion-vs-location",
+        "R5-all-fresh"
+      ],
+      "known_facts": [
+        {
+          "rule": "R1-motion-vs-location",
+          "fact": "加速度计显示设备当前有有效运动观测"
+        },
+        {
+          "rule": "R5-all-fresh",
+          "fact": "运动、温度与网络接触均在新鲜度窗口内"
+        }
+      ],
+      "to_confirm": [
+        {
+          "rule": "R1-motion-vs-location",
+          "item": "本板无 GNSS 硬件，无法给出当前位置"
+        },
+        {
+          "rule": "source-location",
+          "item": "本开发板无 GNSS 硬件，从未尝试定位；不提供任何坐标"
+        }
+      ],
+      "questions": [],
+      "conflicts": []
+    }
+  },
+  "run_locations": {
+    "capabilities": [
+      {
+        "capability": "传感采集/按键/LED反馈",
+        "run_location": "device (ESP32-S3)",
+        "network_required": false
+      },
+      {
+        "capability": "目标端图像分类 (esp-dl cat/dog)",
+        "run_location": "device (ESP32-S3)",
+        "network_required": false,
+        "verified_reports": 3,
+        "note": "需 SD 卡模型；无卡时明确不可用"
+      },
+      {
+        "capability": "遥测存储/任务分发/历史查询",
+        "run_location": "server (FastAPI+SQLite)",
+        "network_required": true
+      },
+      {
+        "capability": "自然语言助手",
+        "run_location": "server → openai LLM 服务",
+        "network_required": true,
+        "note": "mock 适配器仅用于解析测试"
+      },
+      {
+        "capability": "视觉画面可用性分析",
+        "run_location": "server → openai 视觉服务",
+        "network_required": true,
+        "verified_results": 0
+      },
+      {
+        "capability": "语音识别/播报 (Web Speech API)",
+        "run_location": "近端浏览器",
+        "network_required": false,
+        "note": "浏览器本地能力；板载麦克风+云端ASR为拓展待补验"
+      }
+    ]
+  },
+  "device_inferences": [
+    {
+      "id": 3,
+      "request_id": "9070a5d6-4f1f-4484-8d7f-e29714877b49",
+      "device_id": "s3eye-001",
+      "label": "cat",
+      "score": 0.9831,
+      "score_type": "model_raw",
+      "infer_us": 1785869,
+      "model_version": "catdog_mobilenet_v2.espdl",
+      "run_location": "device",
+      "received_at_ms": 1798699735481
+    },
+    {
+      "id": 2,
+      "request_id": "7d408dbb-177c-4812-ae54-3040c95d7282",
+      "device_id": "s3eye-001",
+      "label": "cat",
+      "score": 0.9784,
+      "score_type": "model_raw",
+      "infer_us": 1916510,
+      "model_version": "catdog_mobilenet_v2.espdl",
+      "run_location": "device",
+      "received_at_ms": 1798699714617
+    },
+    {
+      "id": 1,
+      "request_id": "c19059e9-a936-4685-bfcb-665c6f2f28db",
+      "device_id": "s3eye-001",
+      "label": "cat",
+      "score": 0.9466,
+      "score_type": "model_raw",
+      "infer_us": 1825443,
+      "model_version": "catdog_mobilenet_v2.espdl",
+      "run_location": "device",
+      "received_at_ms": 1798699667528
+    }
+  ],
+  "vision_results": [
+    {
+      "id": 3,
+      "photo_id": 3,
+      "request_id": "b3fb96cf-bf20-4741-a945-54f4e7761ba2",
+      "device_id": "s3eye-001",
+      "provider": "openai",
+      "model_version": "gemma4:latest",
+      "label": "unknown",
+      "score": 0.0,
+      "score_type": "model_raw",
+      "usable": 0,
+      "rejected": 1,
+      "reason": null,
+      "status": "provider_unavailable",
+      "error": "视觉服务返回 502: ",
+      "created_at_ms": 1798699737970,
+      "correction": null
+    },
+    {
+      "id": 2,
+      "photo_id": 2,
+      "request_id": "bcbda38b-8e7d-467b-b8ef-70f80f420fa8",
+      "device_id": "s3eye-001",
+      "provider": "openai",
+      "model_version": "gemma4:latest",
+      "label": "unknown",
+      "score": 0.0,
+      "score_type": "model_raw",
+      "usable": 0,
+      "rejected": 1,
+      "reason": null,
+      "status": "provider_unavailable",
+      "error": "视觉服务返回 502: ",
+      "created_at_ms": 1798699706475,
+      "correction": null
+    },
+    {
+      "id": 1,
+      "photo_id": 1,
+      "request_id": "e1fb1f85-0304-4ab5-bf6a-df0e8696bd1f",
+      "device_id": "s3eye-001",
+      "provider": "openai",
+      "model_version": "gemma4:latest",
+      "label": "unknown",
+      "score": 0.0,
+      "score_type": "model_raw",
+      "usable": 0,
+      "rejected": 1,
+      "reason": null,
+      "status": "provider_unavailable",
+      "error": "视觉服务返回 502: ",
+      "created_at_ms": 1798699660030,
+      "correction": null
+    }
+  ],
+  "tasks": [
+    {
+      "request_id": "9070a5d6-4f1f-4484-8d7f-e29714877b49",
+      "device_id": "s3eye-001",
+      "task_type": "capture_photo",
+      "sensor_sources": "camera",
+      "status": "completed",
+      "created_at_ms": 1798699726492,
+      "expires_at_ms": 1798699756492,
+      "received_at_ms": 1798699726921,
+      "completed_at_ms": 1798699728087,
+      "failed_at_ms": null,
+      "error": null,
+      "telemetry_id": null,
+      "photo_id": 3
+    },
+    {
+      "request_id": "7d408dbb-177c-4812-ae54-3040c95d7282",
+      "device_id": "s3eye-001",
+      "task_type": "capture_photo",
+      "sensor_sources": "camera",
+      "status": "completed",
+      "created_at_ms": 1798699704436,
+      "expires_at_ms": 1798699734436,
+      "received_at_ms": 1798699705416,
+      "completed_at_ms": 1798699706458,
+      "failed_at_ms": null,
+      "error": null,
+      "telemetry_id": null,
+      "photo_id": 2
+    },
+    {
+      "request_id": "c19059e9-a936-4685-bfcb-665c6f2f28db",
+      "device_id": "s3eye-001",
+      "task_type": "capture_photo",
+      "sensor_sources": "camera",
+      "status": "completed",
+      "created_at_ms": 1798699657843,
+      "expires_at_ms": 1798699687843,
+      "received_at_ms": 1798699658898,
+      "completed_at_ms": 1798699660015,
+      "failed_at_ms": null,
+      "error": null,
+      "telemetry_id": null,
+      "photo_id": 1
+    },
+    {
+      "request_id": "5763b0a3-3b12-443c-8f8e-01957a3b3c53",
+      "device_id": "s3eye-001",
+      "task_type": "capture_full_snapshot",
+      "sensor_sources": "temperature,heap,imu,wifi,camera,lcd",
+      "status": "completed",
+      "created_at_ms": 1798699650370,
+      "expires_at_ms": 1798699680370,
+      "received_at_ms": 1798699651678,
+      "completed_at_ms": 1798699652530,
+      "failed_at_ms": null,
+      "error": null,
+      "telemetry_id": 11,
+      "photo_id": null
+    },
+    {
+      "request_id": "9a72e214-f04f-457a-8d7f-c43261188099",
+      "device_id": "s3eye-001",
+      "task_type": "capture_full_snapshot",
+      "sensor_sources": "temperature,heap,imu,wifi,camera,lcd",
+      "status": "timeout",
+      "created_at_ms": 1796955869080,
+      "expires_at_ms": 1796955899080,
+      "received_at_ms": null,
+      "completed_at_ms": null,
+      "failed_at_ms": 1798699622844,
+      "error": "任务在 30 秒内未完成",
+      "telemetry_id": null,
+      "photo_id": null
+    }
+  ]
+}

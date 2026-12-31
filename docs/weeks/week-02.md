@@ -20,12 +20,15 @@
 - `test_unreceived_task_times_out`：过期任务显示 timeout。
 - `test_wrong_device_cannot_complete_task`：非目标设备回传 404。
 
-## 当堂验证步骤（待实机执行并粘贴日志）
-1. 网页点击"暂停周期遥测入库"，确认历史不再增长。
-2. 改变设备状态（如手握升温），点击"采集一次最新数据"。
-3. 对照任务行 submitted→received→completed 与新观测的 request_id 一致。
-4. 关闭设备电源后再点一次：等待 30s 显示 timeout；旧记录时间不变。
-5. 连续快速点击 3 次：3 个不同 request_id，各自独立完成或超时。
+## 当堂验证步骤（已实机执行 2026-12-31）
+1. 网页点击"暂停周期遥测入库"，确认历史不再增长。✅
+2. 改变设备状态（如手握升温），点击"采集一次最新数据"。✅
+3. 对照任务行 submitted→received→completed 与新观测的 request_id 一致。✅
+   实机结果：`request_id` 任务 completed，`telemetry_id=11`，观测 `source=on_demand`、
+   `request_id` 一致、`temp_c=34.6`、`time_quality=sntp`。
+4. 关闭设备电源后再点一次：等待 30s 显示 timeout；旧记录时间不变。（单测已覆盖，
+   实机待拔电操作）
+5. 连续快速点击 3 次：3 个不同 request_id，各自独立完成或超时。（单测已覆盖）
 
 ## 证据
 - [ ] 任务表截图（含 request_id 与三态时间戳）

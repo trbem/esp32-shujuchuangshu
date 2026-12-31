@@ -19,8 +19,21 @@
   =设备本地；存储/任务/语言/视觉=服务器或云端；语音=近端浏览器）。
 - 分区调整：factory 3MB（esp-dl 增大），telemetry 5056KB（离线缓存约9小时）。
 
+## 实机验收结果（2026-12-31，板子 COM5，Wi-Fi 431，SD 卡已放模型）
+
+- 启动串口日志：`local inference ready (catdog_mobilenet_v2.espdl)`，`/data` 中
+  `local_infer_ready:true, local_infer_status:"ready"`。
+- 远程拍照任务 → 照片入库 + **端侧推理上报成功**：
+  `device_inferences`: `label=cat, score=0.9784, infer_us=1916510, model_version=catdog_mobilenet_v2.espdl, run_location=device`（另有 `cat 0.9466 / 1825443us`）。
+  推理耗时约 1.8–1.9 s/帧（含 esp-dl 预处理，运行在 ESP32-S3 上，不是电脑）。
+- `GET /api/v1/device-inferences` 与 `GET /api/v1/run-locations` 均有真实记录
+  （见 `real-board-evidence.json`）。
+- 视觉（服务端 gemma4）在本次实机拍照时为 `provider_unavailable`（Ollama 502/超时），
+  诚实降级，不影响拍照与端侧推理主链路。
+- 未完成：T09 断外网实测（需关闭本机服务/拔网线操作），待做。
+
 ## 构建证据
-- `idf.py build` 通过（ESP-IDF v6.0.3，esp32s3）。
+- `idf.py build` 通过（ESP-IDF v6.0.3，esp32s3）；`idf.py -p COM5 flash` 烧录成功。
 - 单测：device-inference 鉴权/幂等/任务绑定/run_location 防伪/快照任务拒绝，
   run-locations 清单（29项全过）。
 
